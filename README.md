@@ -1,3 +1,93 @@
 # phaze
 
-Keep your dependencies fresh. A Rust take on taze.
+A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
+Check a project's dependencies, review newer versions, then write the updates.
+Currently supports npm `package.json` projects; no Node.js runtime is needed to check or write.
+
+## Install
+
+Requires stable Rust (1.88 or newer).
+
+```sh
+cargo install --git https://github.com/auron-labs/phaze phaze-cli
+# From a local checkout:
+cargo install --path crates/phaze-cli
+```
+
+## Usage
+
+```sh
+phaze                        # respect declared ranges (0.x stays within major 0)
+phaze major                  # newest stable release, including breaking changes
+phaze minor                  # stay within the current major
+phaze patch                  # stay within the current major and minor
+phaze latest                 # use the registry's latest dist-tag
+phaze newest                 # highest semver, including prereleases (not publish date)
+phaze major -w               # write updates, retaining range operators
+phaze major -rw --install    # recursive updates, then package-manager install
+phaze --cwd ./frontend --dev
+phaze --prod --include 'react*,@types/*' --exclude '/^react-native/'
+phaze --json --fail-on-outdated
+```
+
+The default mode keeps the declared range, except `0.x` dependencies may move to newer
+`0.x` minors. Exact versions therefore only move in explicit modes. Stable dependencies
+exclude prereleases except in `newest` or a `latest` tag explicitly pointing to one.
+Prerelease dependencies can move to newer prereleases or stable releases.
+Updates never downgrade a dependency. Deprecated releases are excluded.
+
+All four sections (`dependencies`, `devDependencies`, `peerDependencies`,
+`optionalDependencies`) are checked by default. `--prod` selects dependencies and
+optionalDependencies; `--dev` selects devDependencies. Combining them selects both.
+Name filters accept comma-separated globs and `/regex/`; exclude wins over include.
+
+`-r` scans nested projects/workspaces, ignoring `node_modules`, `.git`, and symlinked
+directories. Simple aliases such as `npm:actual-name@^1.2.3` are supported.
+Non-registry references, tags, wildcard/partial versions, and compound ranges are
+left alone. Supported ranges are a full semver with an optional `^`, `~`, `>=`, `>`,
+`<=`, `<`, or `=` prefix. Upper-bound-only ranges (`<`, `<=`) are never updated;
+exclusive lower bounds (`>`) become `>=` so the selected release is included.
+Writing changes only version string tokens, preserving
+key order, whitespace, indentation, and trailing newlines (including their absence).
+
+Registry precedence: `npm_config_registry`, project `.npmrc` `registry=`, home
+`.npmrc` `registry=`, then `https://registry.npmjs.org`. Registry values support surrounding
+quotes and `${VAR}` expansion; comment lines are ignored and invalid HTTP(S) URLs
+fall through to the next source. Requests use npm's abbreviated
+metadata with a limit of 16 concurrent requests and a 30-second timeout. Registry
+authentication and scoped registry configuration are not implemented yet.
+
+`--install` requires `--write`. It runs install at `--cwd` using the lockfile-detected
+pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. It does not run scripts
+unless you explicitly request installation. Recursive mode still installs only once,
+at the supplied root. Installer output goes to stderr in JSON mode.
+
+Exit codes: **0** success, **1** updates found with `--fail-on-outdated` (even when
+written), **2** argument, manifest, registry, or install error. JSON stdout is an
+array of updates, with dependency name/current/kind/manifest, next spec, and diff.
+Human output uses major/minor/patch coloring on terminals and respects `NO_COLOR`.
+
+## Architecture
+
+- `phaze-core`: dependency/release/update models, async `Ecosystem` contract, semver selection.
+- `phaze-npm`: discovery, registry configuration/HTTP, package.json parsing and writing.
+- `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
+
+To add an ecosystem, create a `crates/phaze-<ecosystem>` crate depending on
+`phaze-core`, implement `Ecosystem::{detect, resolve, apply}`, and register its
+dispatch in the CLI. Keep ecosystem-specific parsing and protocol rules out of core.
+Library errors implement `Error`; the CLI adds application context with `anyhow`.
+Workspace dependencies and lints are shared. Layout and idioms follow
+[rust-anything](https://github.com/erkamyaman/rust-anything) and
+[BeautifulRust](https://github.com/morganlinton/BeautifulRust).
+
+## Development
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Tests use isolated mock registries, not the public npm service. CI runs these checks
+on Linux, macOS, and Windows. Licensed under MIT.

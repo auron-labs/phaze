@@ -1,0 +1,16 @@
+[package]
+name = "phaze-core"
+description = "Ecosystem-independent dependency update selection"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+semver.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

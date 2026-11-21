@@ -1,0 +1,136 @@
+use std::{fs, path::Path};
+
+use phaze_core::{Dependency, DependencyKind, Diff, Ecosystem, Update};
+use phaze_npm::{Npm, parse_manifest, registry_spec, rewrite_manifest, updated_spec};
+use serde_json::json;
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{header, method, path},
+};
+
+#[test]
+fn round_trip_and_skipped_specs() {
+    for text in [
+        "{\n\t\"name\": \"demo\",\n\t\"dependencies\": {\"a\": \"^1.0.0\"},\n\t\"z\": 1\n}\n",
+        "{\"dependencies\":{\"a\":\"^1.0.0\"},\"name\":\"demo\"}",
+        "{\r\n    \"dependencies\": {\"a\": \"^1.0.0\"}\r\n}\r\n",
+    ] {
+        let dependencies = parse_manifest(Path::new("package.json"), text).expect("valid fixture");
+        let update = Update {
+            dependency: dependencies[0].clone(),
+            next: "^1.4.0".into(),
+            diff: Diff::Minor,
+        };
+        assert_eq!(rewrite_manifest(text, &[]).expect("no-op write"), text);
+        assert_eq!(
+            rewrite_manifest(text, &[update]).expect("write"),
+            text.replace("^1.0.0", "^1.4.0")
+        );
+    }
+    for spec in [
+        "workspace:*",
+        "file:../a",
+        "link:../a",
+        "git+https://example.org/a",
+        "github:a/b",
+        "https://a/b.tgz",
+        "*",
+        "latest",
+        "next",
+        "a/b",
+    ] {
+        assert!(registry_spec("a", spec).is_none(), "{spec}");
+    }
+    assert_eq!(
+        registry_spec("alias", "npm:@scope/a@~1.0.0"),
+        Some(("@scope/a", "~1.0.0"))
+    );
+    assert_eq!(
+        updated_spec("npm:@scope/a@~1.0.0", "~1.2.0"),
+        "npm:@scope/a@~1.2.0"
+    );
+    assert!(parse_manifest(Path::new("package.json"), "bad json").is_err());
+    assert!(rewrite_manifest("bad json", &[]).is_err());
+    assert!(
+        parse_manifest(Path::new("package.json"), "{}")
+            .expect("empty manifest")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn registry_discovery_write_and_errors() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/a")).and(header("accept", "application/vnd.npm.install-v1+json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"dist-tags":{"latest":"2.0.0"},"versions":{"1.0.0":{},"2.0.0":{},"3.0.0":{"deprecated":"broken"},"bad":{}}}))).expect(1).mount(&server).await;
+    let npm = Npm::new(&server.uri()).expect("client");
+    let dir = tempfile::tempdir().expect("fixture directory");
+    fs::create_dir_all(dir.path().join("packages/a")).expect("nested fixture");
+    fs::create_dir_all(dir.path().join("node_modules/a")).expect("ignored fixture");
+    let text = "{\n  \"dependencies\": {\"a\": \"^1.0.0\"}\n}\n";
+    for file in [
+        "package.json",
+        "packages/a/package.json",
+        "node_modules/a/package.json",
+    ] {
+        fs::write(dir.path().join(file), text).expect("fixture");
+    }
+    assert_eq!(
+        npm.detect(dir.path(), false)
+            .await
+            .expect("root discovery")
+            .len(),
+        1
+    );
+    assert_eq!(
+        npm.detect(dir.path(), true)
+            .await
+            .expect("recursive discovery")
+            .len(),
+        2
+    );
+    let dependency = npm
+        .detect(dir.path(), false)
+        .await
+        .expect("discovery")
+        .remove(0);
+    let releases = npm.resolve(&dependency).await.expect("mock registry");
+    assert_eq!(releases.len(), 2);
+    assert!(
+        releases
+            .iter()
+            .any(|r| r.latest && r.version.to_string() == "2.0.0")
+    );
+    let update = Update {
+        dependency,
+        next: "^2.0.0".into(),
+        diff: Diff::Major,
+    };
+    npm.apply(&dir.path().join("package.json"), &[update])
+        .await
+        .expect("write update");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("package.json")).expect("read result"),
+        text.replace("^1.0.0", "^2.0.0")
+    );
+    let missing = Dependency {
+        name: "missing".into(),
+        current: "^1.0.0".into(),
+        kind: DependencyKind::Prod,
+        manifest: "package.json".into(),
+    };
+    assert!(npm.resolve(&missing).await.is_err());
+    Mock::given(path("/empty"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"versions":{}})))
+        .mount(&server)
+        .await;
+    assert!(
+        npm.resolve(&Dependency {
+            name: "empty".into(),
+            ..missing
+        })
+        .await
+        .expect("empty metadata")
+        .is_empty()
+    );
+}
