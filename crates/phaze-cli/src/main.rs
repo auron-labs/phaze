@@ -11,6 +11,7 @@ use clap::{Parser, ValueEnum};
 use futures::{StreamExt, TryStreamExt, stream};
 use globset::{Glob, GlobMatcher};
 use phaze_cargo::Cargo;
+use phaze_composer::Composer;
 use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Update};
 use phaze_npm::Npm;
 use regex::Regex;
@@ -265,5 +266,6 @@ fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {
     Ok(vec![
         Box::new(Npm::for_project(directory)?),
         Box::new(Cargo::from_env()?),
+        Box::new(Composer::from_env()?),
     ])
 }
