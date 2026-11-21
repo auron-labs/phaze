@@ -155,6 +155,8 @@ fn private_patterns_follow_go_prefix_rules() {
     assert!(go.is_private("github.com/acme/tool/v2"));
     assert!(!go.is_private("github.com/acme"));
     assert!(!go.is_private("github.com/other/tool"));
+    let go = Go::new("", "github.com/acme/").expect("client");
+    assert!(go.is_private("github.com/acme/private"));
 }
 
 #[tokio::test]

@@ -90,7 +90,7 @@ fn sources(value: &str) -> Vec<Source> {
 fn patterns(value: &str) -> Vec<(usize, GlobMatcher)> {
     value
         .split(',')
-        .map(str::trim)
+        .map(|pattern| pattern.trim().trim_end_matches('/'))
         .filter(|pattern| !pattern.is_empty())
         .filter_map(|pattern| {
             let glob = GlobBuilder::new(pattern)
