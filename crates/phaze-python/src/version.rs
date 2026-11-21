@@ -5,6 +5,12 @@ use phaze_core::{Diff, Mode, Release};
 use semver::BuildMetadata;
 
 pub(crate) const CONSTRAINT_SEPARATOR: &str = " | ";
+pub(crate) const CONSTRAINT_GUARD_SEPARATOR: &str = " & ";
+
+pub(crate) fn split_guard(spec: &str) -> (&str, Option<&str>) {
+    spec.split_once(CONSTRAINT_GUARD_SEPARATOR)
+        .map_or((spec, None), |(editable, guard)| (editable, Some(guard)))
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Dialect {
@@ -150,14 +156,24 @@ pub(crate) fn select_update(
     releases: &[Release],
     mode: Mode,
 ) -> Option<(String, Diff)> {
-    let constraints = current
+    let (editable, guard) = split_guard(current);
+    let guard_check = match guard {
+        Some(guard) => Some(Constraint::parse(guard, Dialect::Poetry)?),
+        None => None,
+    };
+    let constraints = editable
         .split(CONSTRAINT_SEPARATOR)
         .map(|part| Some((part, Constraint::parse(part, Dialect::Poetry)?)))
         .collect::<Option<Vec<_>>>()?;
-    let (version, next, baseline) = releases
+    let (version, mut next, baseline) = releases
         .iter()
         .filter_map(|release| {
             let version = decode(&release.version)?;
+            if guard_check.as_ref().is_some_and(|constraint| {
+                !constraint.matches(&version) || !constraint.rest.contains(&version)
+            }) {
+                return None;
+            }
             let mut baseline = None;
             let mut specs = Vec::new();
             for (original, constraint) in &constraints {
@@ -180,6 +196,10 @@ pub(crate) fn select_update(
     } else {
         Diff::Patch
     };
+    if let Some(guard) = guard {
+        next.push_str(CONSTRAINT_GUARD_SEPARATOR);
+        next.push_str(guard);
+    }
     Some((next, diff))
 }
 

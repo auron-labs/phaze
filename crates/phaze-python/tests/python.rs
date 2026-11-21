@@ -36,6 +36,38 @@ async fn pep621_and_poetry_declarations_share_an_update_target() {
     assert_eq!(updates.len(), 1);
 }
 
+#[tokio::test]
+async fn marker_split_pep621_declarations_keep_independent_update_targets() {
+    let server = MockServer::start().await;
+    Mock::given(path("/pypi/demo/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "info": {"version":"3.8"},
+            "releases": {"1.9":[{}], "2.9":[{}], "3.8":[{}]}
+        })))
+        .mount(&server)
+        .await;
+    let path = Path::new("pyproject.toml");
+    let source = concat!(
+        "[project]\ndependencies = [\n",
+        "  'demo>=1.2,<2; python_version < \"3.8\"',\n",
+        "  'demo>=2.2,<4; python_version >= \"3.8\"',\n",
+        "  'demo<2; python_version < \"3.7\"',\n",
+        "]\n[tool.poetry.dependencies]\ndemo = '>=1,<3'\n",
+    );
+    let dependencies = parse_manifest(path, source).expect("manifest");
+    let adapter = Python::new(&server.uri()).expect("adapter");
+    let mut updates = Vec::new();
+    for dependency in dependencies {
+        let releases = adapter.resolve(&dependency).await.expect("releases");
+        updates.extend(adapter.update(&dependency, &releases, Mode::Major));
+    }
+    assert_eq!(
+        rewrite_manifest(path, source, &updates).expect("rewrite"),
+        source.replace(">=1.2", ">=1.9").replace(">=2.2", ">=2.9"),
+    );
+    assert_eq!(updates.len(), 2);
+}
+
 #[test]
 fn excludes_non_pypi_sources_from_discovery() {
     let dependencies = parse_manifest(

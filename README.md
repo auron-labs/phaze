@@ -146,9 +146,10 @@ constraints. Upper-bound-only, wildcard, unversioned, alternate-source,
 direct-reference, and hashed requirements are left alone. Requirements files
 with a non-PyPI primary index or `--no-index` are skipped. Pip includes and line
 continuations are not expanded. A dependency declared in both PEP 621 and
-Poetry's main table must share an update target. Writes replace only the version
-specifier, retaining extras, environment markers, comments, and formatting,
-including UTF-8 and UTF-16 byte-order marks in requirements files.
+Poetry's main table must share an update target. Separate PEP 621 declarations
+keep independent targets within the unchanged Poetry constraint. Writes replace
+only the version specifier, retaining extras, environment markers, comments, and
+formatting, including UTF-8 and UTF-16 byte-order marks in requirements files.
 
 Metadata comes from PyPI's project JSON API at `https://pypi.org`. Set
 `PHAZE_PYPI_URL` to override the base URL. Releases with no non-yanked files

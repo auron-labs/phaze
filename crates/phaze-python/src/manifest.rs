@@ -10,7 +10,9 @@ use reqwest::Url;
 use toml_edit::{Document, Item, TableLike, Value};
 
 use crate::error;
-use crate::version::{CONSTRAINT_SEPARATOR, Constraint, Dialect};
+use crate::version::{
+    CONSTRAINT_GUARD_SEPARATOR, CONSTRAINT_SEPARATOR, Constraint, Dialect, split_guard,
+};
 
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\z").expect("package name")
@@ -356,25 +358,32 @@ fn shared_dependencies(
             let Some(mut declarations) = groups.remove(&name) else {
                 continue;
             };
-            if declarations.len() != project_names[&name] {
+            if project_names[&name] > 1 {
+                for mut declaration in declarations {
+                    declaration
+                        .dependency
+                        .current
+                        .push_str(CONSTRAINT_GUARD_SEPARATOR);
+                    declaration
+                        .dependency
+                        .current
+                        .push_str(&entry.dependency.current);
+                    entries.push(declaration);
+                }
                 continue;
             }
-            declarations.push(entry);
-            let mut declarations = declarations.into_iter();
-            let Some(mut combined) = declarations.next() else {
+            let Some(mut combined) = declarations.pop() else {
                 continue;
             };
-            for declaration in declarations {
-                combined.dependency.current.push_str(CONSTRAINT_SEPARATOR);
-                combined
-                    .dependency
-                    .current
-                    .push_str(&declaration.dependency.current);
-                if declaration.dependency.kind == DependencyKind::Prod {
-                    combined.dependency.kind = DependencyKind::Prod;
-                }
-                combined.spans.extend(declaration.spans);
+            combined.dependency.current.push_str(CONSTRAINT_SEPARATOR);
+            combined
+                .dependency
+                .current
+                .push_str(&entry.dependency.current);
+            if entry.dependency.kind == DependencyKind::Prod {
+                combined.dependency.kind = DependencyKind::Prod;
             }
+            combined.spans.extend(entry.spans);
             entries.push(combined);
         } else {
             entries.push(entry);
@@ -473,7 +482,8 @@ pub fn rewrite_manifest(
             .iter()
             .find(|update| update.dependency == entry.dependency)
         {
-            let values: Vec<_> = update.next.split(CONSTRAINT_SEPARATOR).collect();
+            let (editable, _) = split_guard(&update.next);
+            let values: Vec<_> = editable.split(CONSTRAINT_SEPARATOR).collect();
             if values.len() == entry.spans.len() {
                 replacements.extend(entry.spans.into_iter().zip(values));
             }
