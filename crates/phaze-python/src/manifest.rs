@@ -150,36 +150,45 @@ fn without_comment(line: &str) -> &str {
     &line[..end]
 }
 
-fn non_pypi_index(line: &str) -> bool {
-    let options = without_comment(line).trim_start();
-    if !options.starts_with('-') {
-        return false;
-    }
-    let mut words = options.split_whitespace();
-    while let Some(option) = words.next() {
-        let index = match option {
-            "--no-index" => return true,
-            "--index-url" | "-i" => words.next().unwrap_or_default(),
-            option => {
-                let Some(index) = option.strip_prefix("--index-url=").or_else(|| {
-                    option
-                        .strip_prefix("-i")
-                        .map(|index| index.trim_start_matches('='))
-                }) else {
-                    continue;
-                };
-                index
-            }
-        };
-        if !Url::parse(index.trim_matches(['\'', '"'])).is_ok_and(|url| {
-            matches!(url.scheme(), "https" | "http")
-                && matches!(url.host_str(), Some("pypi.org" | "pypi.python.org"))
-                && matches!(url.path(), "/simple" | "/simple/")
-        }) {
-            return true;
+enum PrimaryIndex {
+    Pypi,
+    Alternate,
+    Disabled,
+}
+
+impl PrimaryIndex {
+    fn read_options(&mut self, line: &str) {
+        let options = without_comment(line).trim_start();
+        if matches!(self, Self::Disabled) || !options.starts_with('-') {
+            return;
+        }
+        let mut words = options.split_whitespace();
+        while let Some(option) = words.next() {
+            let index = match option {
+                "--no-index" => {
+                    *self = Self::Disabled;
+                    return;
+                }
+                "--index-url" | "-i" => words.next().unwrap_or_default(),
+                option => {
+                    let Some(index) = option.strip_prefix("--index-url=").or_else(|| {
+                        option
+                            .strip_prefix("-i")
+                            .map(|index| index.trim_start_matches('='))
+                    }) else {
+                        continue;
+                    };
+                    index
+                }
+            };
+            let is_pypi = Url::parse(index.trim_matches(['\'', '"'])).is_ok_and(|url| {
+                matches!(url.scheme(), "https" | "http")
+                    && matches!(url.host_str(), Some("pypi.org" | "pypi.python.org"))
+                    && matches!(url.path(), "/simple" | "/simple/")
+            });
+            *self = if is_pypi { Self::Pypi } else { Self::Alternate };
         }
     }
-    false
 }
 
 fn requirements(path: &Path, text: &str) -> Vec<Entry> {
@@ -187,6 +196,7 @@ fn requirements(path: &Path, text: &str) -> Vec<Entry> {
     let content = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut offset = text.len() - content.len();
     let mut continuation = None::<String>;
+    let mut index = PrimaryIndex::Pypi;
     for line in content.split_inclusive('\n') {
         let line_text = line.trim_end_matches(['\r', '\n']);
         if !line_text.trim_start().starts_with('#')
@@ -197,13 +207,9 @@ fn requirements(path: &Path, text: &str) -> Vec<Entry> {
                 .push_str(fragment);
         } else if let Some(mut logical_line) = continuation.take() {
             logical_line.push_str(line_text);
-            if non_pypi_index(&logical_line) {
-                return Vec::new();
-            }
+            index.read_options(&logical_line);
         } else {
-            if non_pypi_index(line_text) {
-                return Vec::new();
-            }
+            index.read_options(line_text);
             let line_text = without_comment(line_text);
             if !line_text
                 .split_whitespace()
@@ -222,10 +228,13 @@ fn requirements(path: &Path, text: &str) -> Vec<Entry> {
         }
         offset += line.len();
     }
-    if continuation.as_deref().is_some_and(non_pypi_index) {
-        Vec::new()
-    } else {
+    if let Some(logical_line) = continuation {
+        index.read_options(&logical_line);
+    }
+    if matches!(index, PrimaryIndex::Pypi) {
         entries
+    } else {
+        Vec::new()
     }
 }
 

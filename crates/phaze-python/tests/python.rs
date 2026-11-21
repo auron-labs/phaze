@@ -145,6 +145,26 @@ fn checks_requirements_only_when_the_primary_index_is_pypi() {
 }
 
 #[test]
+fn requirements_use_the_last_primary_index_unless_indexes_are_disabled() {
+    let path = Path::new("requirements.txt");
+    let alternate = "--index-url=https://packages.example.com/simple";
+    let pypi = "-i https://pypi.org/simple";
+    for (options, expected) in [
+        (format!("{alternate}\n{pypi}"), 1),
+        (format!("{alternate} {pypi}"), 1),
+        (format!("{pypi}\n{alternate}"), 0),
+        (format!("--no-index\n{pypi}"), 0),
+    ] {
+        let text = format!("{options}\ndemo>=1.2\n");
+        assert_eq!(
+            parse_manifest(path, &text).expect("requirements").len(),
+            expected,
+            "{options}"
+        );
+    }
+}
+
+#[test]
 fn pyproject_sections_preserve_source_formatting() {
     let path = Path::new("pyproject.toml");
     let source = r#"[project]
