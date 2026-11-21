@@ -52,6 +52,36 @@ fn excludes_non_pypi_sources_from_discovery() {
     assert_eq!(dependencies[0].name, "public-pkg");
 }
 
+#[tokio::test]
+async fn poetry_pypi_source_without_version_leaves_pep621_spec_updatable() {
+    let server = MockServer::start().await;
+    Mock::given(path("/pypi/demo/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "info": {"version":"2.0"},
+            "releases": {"2.0":[{}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let path = Path::new("pyproject.toml");
+    let source = concat!(
+        "[project]\ndependencies = ['demo>=1.2']\n",
+        "[tool.poetry.dependencies]\ndemo = { source = 'PyPI' }\n",
+    );
+    let dependencies = parse_manifest(path, source).expect("manifest");
+    assert_eq!(dependencies.len(), 1);
+    let dependency = &dependencies[0];
+    let adapter = Python::new(&server.uri()).expect("adapter");
+    let releases = adapter.resolve(dependency).await.expect("releases");
+    let update = adapter
+        .update(dependency, &releases, Mode::Major)
+        .expect("update");
+    assert_eq!(
+        rewrite_manifest(path, source, &[update]).expect("rewrite"),
+        source.replace(">=1.2", ">=2.0"),
+    );
+}
+
 #[test]
 fn checks_requirements_only_when_the_primary_index_is_pypi() {
     let path = Path::new("requirements.txt");

@@ -265,6 +265,22 @@ fn toml_requirements(path: &Path, text: &str, item: &Item, kind: DependencyKind)
         .collect()
 }
 
+fn poetry_uses_pypi(fields: &dyn TableLike) -> bool {
+    !["git", "path", "url"]
+        .iter()
+        .any(|key| fields.contains_key(key))
+        && fields.get("source").is_none_or(|source| {
+            source
+                .as_str()
+                .is_some_and(|source| source.eq_ignore_ascii_case("pypi"))
+        })
+}
+
+fn poetry_metadata_only(item: &Item) -> bool {
+    item.as_table_like()
+        .is_some_and(|fields| poetry_uses_pypi(fields) && !fields.contains_key("version"))
+}
+
 fn poetry_dependencies(
     path: &Path,
     text: &str,
@@ -278,15 +294,7 @@ fn poetry_dependencies(
                 return None;
             }
             let (value, optional) = if let Some(fields) = item.as_table_like() {
-                if ["git", "path", "url"]
-                    .iter()
-                    .any(|key| fields.contains_key(key))
-                    || fields.get("source").is_some_and(|source| {
-                        !source
-                            .as_str()
-                            .is_some_and(|source| source.eq_ignore_ascii_case("pypi"))
-                    })
-                {
+                if !poetry_uses_pypi(fields) {
                     return None;
                 }
                 (
@@ -325,7 +333,7 @@ fn shared_dependencies(
     };
     let shared: BTreeSet<_> = poetry
         .iter()
-        .filter(|(name, _)| !name.eq_ignore_ascii_case("python"))
+        .filter(|(name, item)| !name.eq_ignore_ascii_case("python") && !poetry_metadata_only(item))
         .filter_map(|(name, _)| normalized_name(name))
         .filter(|name| project_names.contains_key(name))
         .collect();
