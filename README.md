@@ -87,6 +87,8 @@ are excluded. `PHAZE_CARGO_INDEX` overrides its base URL for mirrors and isolate
 `--install` refreshes Cargo.lock with `cargo metadata --format-version 1`, retaining
 compatible locked versions rather than broadly running `cargo update`. The lockfile
 is refreshed once per changed Cargo workspace or independent project in recursive mode.
+Workspace membership is resolved by `cargo locate-project --workspace`, respecting
+member globs and exclusions instead of treating every ancestor workspace as the owner.
 Cargo metadata's JSON is suppressed during normal human output. Registry access
 and normal Cargo resolution can still fail for incompatible requirements or unavailable tools.
 

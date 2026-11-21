@@ -123,11 +123,19 @@ fn independent_install_roots_and_workspace_deduplication() {
     let cargo = Cargo::new("http://unused.test").expect("client");
     let directory = tempfile::tempdir().expect("fixture directory");
     let mut updates = Vec::new();
-    for path in ["workspace/a", "workspace/b", "independent"] {
+    for path in [
+        "workspace/members/a",
+        "workspace/members/b",
+        "independent",
+        "workspace/members/excluded",
+        "workspace/unlisted",
+    ] {
         let root = directory.path().join(path);
         fs::create_dir_all(&root).expect("fixture root");
         let manifest = root.join("Cargo.toml");
-        fs::write(&manifest, "[dependencies]\nserde = \"1\"\n").expect("manifest");
+        let name = root.file_name().expect("crate name").to_string_lossy();
+        fs::write(&manifest, format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[lib]\npath = \"lib.rs\"\n[dependencies]\nserde = \"1\"\n")).expect("manifest");
+        fs::write(root.join("lib.rs"), "").expect("crate source");
         let dependency = parse_manifest(
             &manifest,
             &fs::read_to_string(&manifest).expect("read manifest"),
@@ -149,14 +157,16 @@ fn independent_install_roots_and_workspace_deduplication() {
     }
     fs::write(
         directory.path().join("workspace/Cargo.toml"),
-        "[workspace]\nmembers = [\"a\", \"b\"]\n",
+        "[workspace]\nmembers = [\"members/*\"]\nexclude = [\"members/excluded\"]\nresolver = \"3\"\n",
     )
     .expect("workspace");
     assert_eq!(
         cargo.install_roots(directory.path(), &updates),
         vec![
             directory.path().join("workspace"),
-            directory.path().join("independent")
+            directory.path().join("independent"),
+            directory.path().join("workspace/members/excluded"),
+            directory.path().join("workspace/unlisted"),
         ]
     );
     assert!(cargo.install_roots(directory.path(), &[]).is_empty());

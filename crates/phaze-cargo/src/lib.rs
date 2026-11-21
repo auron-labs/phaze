@@ -215,17 +215,24 @@ impl Ecosystem for Cargo {
             let Some(parent) = update.dependency.manifest.parent() else {
                 continue;
             };
-            let workspace = parent
-                .ancestors()
-                .find(|directory| {
-                    fs::read_to_string(directory.join("Cargo.toml"))
-                        .ok()
-                        .and_then(|text| text.parse::<DocumentMut>().ok())
-                        .is_some_and(|document| document.get("workspace").is_some())
-                })
-                .unwrap_or(parent);
-            if !roots.contains(&workspace.to_owned()) {
-                roots.push(workspace.to_owned());
+            let workspace = Command::new("cargo")
+                .args([
+                    "locate-project",
+                    "--workspace",
+                    "--message-format",
+                    "plain",
+                    "--manifest-path",
+                ])
+                .arg(&update.dependency.manifest)
+                .current_dir(parent)
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .and_then(|output| String::from_utf8(output.stdout).ok())
+                .and_then(|manifest| Path::new(manifest.trim()).parent().map(Path::to_owned))
+                .unwrap_or_else(|| parent.to_owned());
+            if !roots.contains(&workspace) {
+                roots.push(workspace);
             }
         }
         roots
