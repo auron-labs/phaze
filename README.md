@@ -2,7 +2,8 @@
 
 A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
 Check a project's dependencies, review newer versions, then write the updates.
-Currently supports npm `package.json` projects; no Node.js runtime is needed to check or write.
+Supports npm `package.json` and Rust `Cargo.toml` projects, including mixed repositories.
+No ecosystem runtime is needed to check or write manifests.
 
 ## Install
 
@@ -28,9 +29,10 @@ phaze major -rw --install    # recursive updates, then package-manager install
 phaze --cwd ./frontend --dev
 phaze --prod --include 'react*,@types/*' --exclude '/^react-native/'
 phaze --json --fail-on-outdated
+phaze major --ecosystem cargo # restrict to Cargo (npm is also supported)
 ```
 
-The default mode keeps the declared range, except `0.x` dependencies may move to newer
+For npm, the default mode keeps the declared range, except `0.x` dependencies may move to newer
 `0.x` minors. Exact versions therefore only move in explicit modes. Stable dependencies
 exclude prereleases except in `newest` or a `latest` tag explicitly pointing to one.
 Prerelease dependencies can move to newer prereleases or stable releases.
@@ -44,7 +46,7 @@ Name filters accept comma-separated globs and `/regex/`; exclude wins over inclu
 `-r` scans nested projects/workspaces, ignoring `node_modules`, `.git`, and symlinked
 directories. Simple aliases such as `npm:actual-name@^1.2.3` are supported.
 Non-registry references, tags, wildcard/partial versions, and compound ranges are
-left alone. Supported ranges are a full semver with an optional `^`, `~`, `>=`, `>`,
+left alone. Supported ranges are a numeric version with an optional `^`, `~`, `>=`, `>`,
 `<=`, `<`, or `=` prefix. Upper-bound-only ranges (`<`, `<=`) are never updated;
 exclusive lower bounds (`>`) become `>=` so the selected release is included.
 Writing changes only version string tokens, preserving
@@ -57,25 +59,52 @@ fall through to the next source. Requests use npm's abbreviated
 metadata with a limit of 16 concurrent requests and a 30-second timeout. Registry
 authentication and scoped registry configuration are not implemented yet.
 
-`--install` requires `--write`. It runs install at `--cwd` using the lockfile-detected
+`--install` requires `--write`. For npm it runs install at `--cwd` using the lockfile-detected
 pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. It does not run scripts
 unless you explicitly request installation. Recursive mode still installs only once,
 at the supplied root. Installer output goes to stderr in JSON mode.
 
+## Cargo
+
+Cargo support reads normal, dev, build, target-specific, and workspace dependency tables.
+Both string requirements and tables with `version` are supported. Renamed dependencies
+use their `package` name for registry lookup and display. Git dependencies, path-only
+dependencies, inherited `workspace = true`, and alternate registries are skipped.
+Path dependencies with a version still check the crates.io release requirement.
+Recursive discovery ignores `target` and `.git` directories and does not follow directory symlinks.
+
+Default mode follows Cargo's caret semantics for bare requirements, including the
+stricter `0.x` compatibility rules. Bare versions stay bare. All ecosystems preserve
+numeric precision when updating: `1` → `2`, `0.4` → `0.5`, `1.0` → `1.4` in minor mode,
+and `^1.2` → `^2.5`. If the rendered requirement would not change, no update is reported.
+Compound constraints and wildcard requirements are currently skipped.
+TOML updates retain comments, formatting, and non-version fields and use atomic replacement.
+
+Metadata comes from the crates.io sparse index with a phaze User-Agent; yanked releases
+are excluded. `PHAZE_CARGO_INDEX` overrides its base URL for mirrors and isolated tests.
+`latest` selects the highest non-yanked stable release. `newest` allows prereleases.
+`--install` refreshes Cargo.lock with `cargo metadata --format-version 1`, retaining
+compatible locked versions rather than broadly running `cargo update`. The lockfile
+is refreshed once per changed Cargo workspace or independent project in recursive mode.
+Cargo metadata's JSON is suppressed during normal human output. Registry access
+and normal Cargo resolution can still fail for incompatible requirements or unavailable tools.
+
 Exit codes: **0** success, **1** updates found with `--fail-on-outdated` (even when
 written), **2** argument, manifest, registry, or install error. JSON stdout is an
-array of updates, with dependency name/current/kind/manifest, next spec, and diff.
+array of updates, with ecosystem, dependency name/current/kind/manifest, next spec, and diff.
 Human output uses major/minor/patch coloring on terminals and respects `NO_COLOR`.
 
 ## Architecture
 
 - `phaze-core`: dependency/release/update models, async `Ecosystem` contract, semver selection.
 - `phaze-npm`: discovery, registry configuration/HTTP, package.json parsing and writing.
+- `phaze-cargo`: TOML manifests, Cargo range semantics, and crates.io sparse metadata.
 - `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
 
 To add an ecosystem, create a `crates/phaze-<ecosystem>` crate depending on
-`phaze-core`, implement `Ecosystem::{detect, resolve, apply}`, and register its
-dispatch in the CLI. Keep ecosystem-specific parsing and protocol rules out of core.
+`phaze-core`, implement `Ecosystem` (including `id`, `install_command`, discovery,
+registry resolution, and writing), and add its adapter to the CLI's `ecosystems()` registry.
+Override `update` for ecosystem-specific constraints. Keep protocol rules out of core.
 Library errors implement `Error`; the CLI adds application context with `anyhow`.
 Workspace dependencies and lints are shared. Layout and idioms follow
 [rust-anything](https://github.com/erkamyaman/rust-anything) and

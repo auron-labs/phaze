@@ -69,3 +69,80 @@ async fn checks_filters_writes_and_ci_status() {
         .assert()
         .code(2);
 }
+
+#[tokio::test]
+async fn mixed_ecosystems_and_restriction() {
+    let server = MockServer::start().await;
+    Mock::given(path("/react"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"dist-tags":{"latest":"2.0.0"},"versions":{"2.0.0":{}}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/se/rd/serde"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("{\"vers\":\"2.5.0\",\"yanked\":false}\n"),
+        )
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().expect("mixed fixture");
+    let npm = directory.path().join("package.json");
+    let cargo = directory.path().join("Cargo.toml");
+    fs::write(&npm, "{\"dependencies\":{\"react\":\"^1.0.0\"}}\n").expect("npm fixture");
+    fs::write(&cargo, "[dependencies]\nserde = \"1\" # retain\n").expect("Cargo fixture");
+    let output = command()
+        .env("npm_config_registry", server.uri())
+        .env("PHAZE_CARGO_INDEX", server.uri())
+        .args(["major", "--json", "--cwd"])
+        .arg(directory.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let updates: Vec<Value> = serde_json::from_slice(&output).expect("mixed JSON");
+    assert_eq!(updates.len(), 2);
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["ecosystem"] == "npm" && update["next"] == "^2.0.0")
+    );
+    assert!(
+        updates
+            .iter()
+            .any(|update| update["ecosystem"] == "cargo" && update["next"] == "2")
+    );
+    let output = command()
+        .env("npm_config_registry", server.uri())
+        .env("PHAZE_CARGO_INDEX", server.uri())
+        .args(["major", "-w", "--json", "--ecosystem", "cargo", "--cwd"])
+        .arg(directory.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let updates: Vec<Value> = serde_json::from_slice(&output).expect("filtered JSON");
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0]["ecosystem"], "cargo");
+    assert_eq!(
+        fs::read_to_string(&cargo).expect("Cargo update"),
+        "[dependencies]\nserde = \"2\" # retain\n"
+    );
+    assert_eq!(
+        fs::read_to_string(&npm).expect("npm unchanged"),
+        "{\"dependencies\":{\"react\":\"^1.0.0\"}}\n"
+    );
+    command()
+        .args(["--ecosystem", "unknown", "--cwd"])
+        .arg(directory.path())
+        .assert()
+        .code(2);
+    let empty = tempfile::tempdir().expect("empty fixture");
+    command()
+        .args(["--json", "--cwd"])
+        .arg(empty.path())
+        .assert()
+        .success();
+}

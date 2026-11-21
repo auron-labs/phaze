@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use futures::{StreamExt, TryStreamExt, stream};
 use globset::{Glob, GlobMatcher};
+use phaze_cargo::Cargo;
 use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Update};
 use phaze_npm::Npm;
 use regex::Regex;
@@ -221,21 +222,23 @@ async fn run(args: Args) -> Result<bool> {
                 }
             }
         }
-        if args.install
-            && detected
-            && let Some(mut command) = ecosystem.install_command(&directory, &updates)?
-        {
-            if args.json {
-                command.stdout(std::process::Stdio::from(io::stderr()));
+        if args.install && detected {
+            for root in ecosystem.install_roots(&directory, &updates) {
+                let Some(mut command) = ecosystem.install_command(&root, &updates)? else {
+                    continue;
+                };
+                if args.json {
+                    command.stdout(std::process::Stdio::from(io::stderr()));
+                }
+                let status = command
+                    .status()
+                    .with_context(|| format!("running {} lock refresh", ecosystem.id()))?;
+                anyhow::ensure!(
+                    status.success(),
+                    "{} lock refresh failed: {status}",
+                    ecosystem.id()
+                );
             }
-            let status = command
-                .status()
-                .with_context(|| format!("running {} lock refresh", ecosystem.id()))?;
-            anyhow::ensure!(
-                status.success(),
-                "{} lock refresh failed: {status}",
-                ecosystem.id()
-            );
         }
         for update in updates {
             let mut value = serde_json::to_value(update)?;
@@ -259,5 +262,8 @@ async fn run(args: Args) -> Result<bool> {
 }
 
 fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {
-    Ok(vec![Box::new(Npm::for_project(directory)?)])
+    Ok(vec![
+        Box::new(Npm::for_project(directory)?),
+        Box::new(Cargo::from_env()?),
+    ])
 }

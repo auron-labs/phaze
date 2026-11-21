@@ -176,6 +176,10 @@ pub struct EcosystemError {
 pub trait Ecosystem: Send + Sync {
     /// Stable ecosystem name used for dispatch and machine-readable output.
     fn id(&self) -> &'static str;
+    /// Roots needing independent lock refreshes; most ecosystems install once at the supplied root.
+    fn install_roots(&self, root: &Path, _updates: &[Update]) -> Vec<PathBuf> {
+        vec![root.to_owned()]
+    }
     /// Build a minimal lock refresh command after writing updates.
     fn install_command(
         &self,

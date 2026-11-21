@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 phaze-core.workspace = true
 phaze-npm.workspace = true
+phaze-cargo.workspace = true
 clap.workspace = true
 tokio.workspace = true
 anyhow.workspace = true
