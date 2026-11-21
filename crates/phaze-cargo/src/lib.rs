@@ -287,9 +287,12 @@ impl Ecosystem for Cargo {
                 .follow_links(false)
                 .into_iter()
                 .filter_entry(|entry| {
-                    !["target", ".git"]
-                        .iter()
-                        .any(|name| entry.file_name() == *name)
+                    entry.depth() == 0
+                        || !entry.file_type().is_dir()
+                        || (!["target", "node_modules", "vendor"]
+                            .iter()
+                            .any(|name| entry.file_name() == *name)
+                            && !entry.file_name().to_string_lossy().starts_with('.'))
                 })
                 .filter_map(|entry| match entry {
                     Ok(entry)

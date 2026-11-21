@@ -169,7 +169,17 @@ async fn mock_sparse_registry_discovery_write_and_failure() {
         .respond_with(ResponseTemplate::new(200).set_body_string("{\"vers\":\"1.0.100\",\"yanked\":false}\n{\"vers\":\"1.0.200\",\"yanked\":false}\n{\"vers\":\"2.0.0\",\"yanked\":true}\n")).expect(1).mount(&server).await;
     let cargo = Cargo::new(&format!("{}/", server.uri())).expect("client");
     let dir = tempfile::tempdir().expect("fixture directory");
-    for folder in ["", "nested", "target/ignored", ".git/ignored"] {
+    for folder in [
+        "",
+        "nested",
+        "target/ignored",
+        ".git/ignored",
+        "node_modules/native",
+        "vendor/native",
+        ".cache/native",
+        "nested/node_modules/native",
+        "nested/.hidden/native",
+    ] {
         fs::create_dir_all(dir.path().join(folder)).expect("fixture folder");
         fs::write(
             dir.path().join(folder).join("Cargo.toml"),

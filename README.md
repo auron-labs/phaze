@@ -71,7 +71,8 @@ Both string requirements and tables with `version` are supported. Renamed depend
 use their `package` name for registry lookup and display. Git dependencies, path-only
 dependencies, inherited `workspace = true`, and alternate registries are skipped.
 Path dependencies with a version still check the crates.io release requirement.
-Recursive discovery ignores `target` and `.git` directories and does not follow directory symlinks.
+Recursive discovery ignores `target`, `node_modules`, `vendor`, and hidden directories
+(except the explicitly supplied root), and does not follow directory symlinks.
 
 Default mode follows Cargo's caret semantics for bare requirements, including the
 stricter `0.x` compatibility rules. Bare versions stay bare. All ecosystems preserve
