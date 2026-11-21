@@ -2,8 +2,8 @@
 
 A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
 Check a project's dependencies, review newer versions, then write the updates.
-Supports npm `package.json`, Rust `Cargo.toml`, and PHP Composer `composer.json`
-projects, including mixed repositories.
+Supports npm `package.json`, Rust `Cargo.toml`, PHP Composer `composer.json`,
+and Python `pyproject.toml` and `requirements*.txt`, including mixed repositories.
 No ecosystem runtime is needed to check or write manifests.
 
 ## Install
@@ -23,14 +23,15 @@ phaze                        # respect declared ranges (0.x stays within major 0
 phaze major                  # newest stable release, including breaking changes
 phaze minor                  # stay within the current major
 phaze patch                  # stay within the current major and minor
-phaze latest                 # use the registry's latest dist-tag
-phaze newest                 # highest semver, including prereleases (not publish date)
+phaze latest                 # use the registry's latest release
+phaze newest                 # highest version, including prereleases (not publish date)
 phaze major -w               # write updates, retaining range operators
 phaze major -rw --install    # recursive updates, then package-manager install
 phaze --cwd ./frontend --dev
 phaze --prod --include 'react*,@types/*' --exclude '/^react-native/'
 phaze --json --fail-on-outdated
 phaze major --ecosystem cargo # restrict to Cargo (npm is also supported)
+phaze major --ecosystem python
 ```
 
 For npm, the default mode keeps the declared range, except `0.x` dependencies may move to newer
@@ -79,7 +80,7 @@ Recursive discovery ignores `target`, `node_modules`, `vendor`, and hidden direc
 (except the explicitly supplied root), and does not follow directory symlinks.
 
 Default mode follows Cargo's caret semantics for bare requirements, including the
-stricter `0.x` compatibility rules. Bare versions stay bare. All ecosystems preserve
+stricter `0.x` compatibility rules. Bare versions stay bare. Cargo preserves
 numeric precision when updating: `1` → `2`, `0.4` → `0.5`, `1.0` → `1.4` in minor mode,
 and `^1.2` → `^2.5`. If the rendered requirement would not change, no update is reported.
 Compound constraints and wildcard requirements are currently skipped.
@@ -132,12 +133,42 @@ once in each changed manifest's directory, with only that manifest's changed
 package names. No Composer command is run when no packages changed. Formatting,
 permissions, and manifest symlinks are preserved when writing.
 
+## Python
+
+Python support reads PEP 621 project and optional dependencies, PEP 735
+dependency groups, Poetry dependencies and dev groups, and `requirements*.txt`.
+`--prod` includes optional dependencies and requirements files; `--dev` selects
+dependency groups and Poetry dev dependencies. Recursive discovery skips hidden
+directories, virtual environments, and common dependency/build directories.
+
+Single PEP 440 pins (`==`), lower bounds (`>=`, `>`), compatible releases
+(`~=`), and Poetry bare pins, caret, and tilde ranges can be updated. Default
+mode stays within the declared range. Other modes can move its leading
+constraint but must still satisfy any remaining comma-separated PEP 440
+constraints. Upper-bound-only, wildcard, unversioned, alternate-source,
+direct-reference, and hashed requirements are left alone. Requirements files
+with a non-PyPI effective primary index or `--no-index` are skipped. Pip includes
+and dependency line continuations are not expanded. A dependency declared in both PEP 621 and
+Poetry's main table must share an update target. Separate PEP 621 declarations
+keep independent targets within the unchanged Poetry constraint. Writes replace
+only the version specifier, retaining extras, environment markers, comments, and
+formatting, including UTF-8 and UTF-16 byte-order marks in requirements files.
+
+Metadata comes from PyPI's project JSON API at `https://pypi.org`. Set
+`PHAZE_PYPI_URL` to override the base URL. Releases with no non-yanked files
+are skipped. `latest` uses PyPI's reported project version, while `newest`
+uses PEP 440 ordering and can select prereleases. Other modes exclude
+prereleases for stable dependencies. Checks do not evaluate interpreter or
+platform compatibility. `--install` does not run a Python package manager or
+refresh Python lockfiles.
+
 ## Architecture
 
 - `phaze-core`: dependency/release/update models, async `Ecosystem` contract, semver selection.
 - `phaze-npm`: discovery, registry configuration/HTTP, package.json parsing and writing.
 - `phaze-cargo`: TOML manifests, Cargo range semantics, and crates.io sparse metadata.
 - `phaze-composer`: Composer constraints, Packagist metadata, composer.json discovery and writing.
+- `phaze-python`: Python manifest discovery and writing, PEP 440 constraints, PyPI metadata.
 - `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
 
 To add an ecosystem, create a `crates/phaze-<ecosystem>` crate depending on
