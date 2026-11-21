@@ -77,7 +77,12 @@ impl Constraint {
         } else {
             format!("-{}", version.pre)
         };
-        format!("{}{numbers}{suffix}", self.prefix)
+        let prefix = if self.operator == ">" {
+            self.prefix.replacen('>', ">=", 1)
+        } else {
+            self.prefix.clone()
+        };
+        format!("{prefix}{numbers}{suffix}")
     }
 
     fn matches(&self, version: &Version) -> bool {
@@ -571,7 +576,7 @@ mod tests {
             ("v1.2.3", "v8.2.1"),
             ("V1.2.3", "V8.2.1"),
             (">=5.4", ">=8.2"),
-            (">1", ">8"),
+            (">1", ">=8"),
             ("=1.2", "=8.2"),
         ] {
             assert_eq!(
@@ -612,6 +617,12 @@ mod tests {
                 .update(&dependency, &releases, Mode::Default)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn exclusive_lower_bound_includes_selected_release() {
+        let constraint = Constraint::parse(">1.0.0").expect("constraint");
+        assert_eq!(constraint.bump(&Version::new(2, 0, 0)), ">=2.0.0");
     }
 
     #[test]
