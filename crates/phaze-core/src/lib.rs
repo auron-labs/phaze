@@ -109,6 +109,7 @@ impl Spec {
             &self.prefix
         };
         let value = match self.precision {
+            _ if !version.pre.is_empty() => version.to_string(),
             1 => version.major.to_string(),
             2 => format!("{}.{}", version.major, version.minor),
             _ => version.to_string(),
@@ -228,6 +229,33 @@ mod tests {
         }
         assert!(Spec::parse("1.x").is_none());
         assert!(Spec::parse("").is_none());
+    }
+
+    #[test]
+    fn partial_bumps_retain_selected_prereleases() {
+        let target = Version::parse("2.0.0-beta.1").expect("prerelease fixture");
+        for (input, expected) in [
+            ("1", "2.0.0-beta.1"),
+            ("0.4", "2.0.0-beta.1"),
+            ("^1.2", "^2.0.0-beta.1"),
+            (">1", ">=2.0.0-beta.1"),
+        ] {
+            let spec = Spec::parse(input).expect("partial fixture");
+            let releases = [Release {
+                version: target.clone(),
+                latest: true,
+            }];
+            for mode in [Mode::Newest, Mode::Latest] {
+                let selected = spec.select(&releases, mode).expect("selected prerelease");
+                let next = spec.bump(&selected.version);
+                assert_eq!(next, expected);
+                assert!(
+                    VersionReq::parse(&next)
+                        .expect("bumped requirement")
+                        .matches(&target)
+                );
+            }
+        }
     }
 
     fn releases() -> Vec<Release> {
