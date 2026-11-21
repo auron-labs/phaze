@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use phaze_core::{Dependency, DependencyKind, EcosystemError, Update};
 use regex::Regex;
+use reqwest::Url;
 use toml_edit::{Document, Item, TableLike, Value};
 
 use crate::error;
@@ -85,21 +86,70 @@ fn entry(
     })
 }
 
+fn without_comment(line: &str) -> &str {
+    let end = line
+        .char_indices()
+        .find(|&(index, ch)| {
+            ch == '#' && (index == 0 || line[..index].ends_with(char::is_whitespace))
+        })
+        .map_or(line.len(), |(index, _)| index);
+    &line[..end]
+}
+
+fn non_pypi_index(line: &str) -> bool {
+    let options = without_comment(line).trim_start();
+    if !options.starts_with('-') {
+        return false;
+    }
+    let mut words = options.split_whitespace();
+    while let Some(option) = words.next() {
+        let index = match option {
+            "--no-index" => return true,
+            "--index-url" | "-i" => words.next().unwrap_or_default(),
+            option => {
+                let Some(index) = option.strip_prefix("--index-url=").or_else(|| {
+                    option
+                        .strip_prefix("-i")
+                        .map(|index| index.trim_start_matches('='))
+                }) else {
+                    continue;
+                };
+                index
+            }
+        };
+        if !Url::parse(index.trim_matches(['\'', '"'])).is_ok_and(|url| {
+            matches!(url.scheme(), "https" | "http")
+                && matches!(url.host_str(), Some("pypi.org" | "pypi.python.org"))
+                && matches!(url.path(), "/simple" | "/simple/")
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
 fn requirements(path: &Path, text: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut offset = 0;
-    let mut continued = false;
+    let mut continuation = None::<String>;
     for line in text.split_inclusive('\n') {
-        let next_continued = line.trim_end().ends_with('\\');
-        if !continued && !next_continued {
-            let line_text = line.trim_end_matches(['\r', '\n']);
-            let end = line_text
-                .char_indices()
-                .find(|&(index, ch)| {
-                    ch == '#' && (index == 0 || line_text[..index].ends_with(char::is_whitespace))
-                })
-                .map_or(line_text.len(), |(index, _)| index);
-            let line_text = &line_text[..end];
+        let line_text = line.trim_end_matches(['\r', '\n']);
+        if !line_text.trim_start().starts_with('#')
+            && let Some(fragment) = line_text.trim_end().strip_suffix('\\')
+        {
+            continuation
+                .get_or_insert_with(String::new)
+                .push_str(fragment);
+        } else if let Some(mut logical_line) = continuation.take() {
+            logical_line.push_str(line_text);
+            if non_pypi_index(&logical_line) {
+                return Vec::new();
+            }
+        } else {
+            if non_pypi_index(line_text) {
+                return Vec::new();
+            }
+            let line_text = without_comment(line_text);
             if !line_text
                 .split_whitespace()
                 .any(|part| part == "--hash" || part.starts_with("--hash="))
@@ -115,10 +165,13 @@ fn requirements(path: &Path, text: &str) -> Vec<Entry> {
                 ));
             }
         }
-        continued = next_continued;
         offset += line.len();
     }
-    entries
+    if continuation.as_deref().is_some_and(non_pypi_index) {
+        Vec::new()
+    } else {
+        entries
+    }
 }
 
 fn toml_span(text: &str, value: &Value, decoded: Range<usize>) -> Option<Range<usize>> {
@@ -172,9 +225,14 @@ fn poetry_dependencies(
                 return None;
             }
             let (value, optional) = if let Some(fields) = item.as_table_like() {
-                if ["git", "path", "url", "source"]
+                if ["git", "path", "url"]
                     .iter()
                     .any(|key| fields.contains_key(key))
+                    || fields.get("source").is_some_and(|source| {
+                        !source
+                            .as_str()
+                            .is_some_and(|source| source.eq_ignore_ascii_case("pypi"))
+                    })
                 {
                     return None;
                 }

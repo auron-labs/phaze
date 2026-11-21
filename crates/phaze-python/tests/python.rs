@@ -37,6 +37,52 @@ async fn pep621_and_poetry_declarations_share_an_update_target() {
 }
 
 #[test]
+fn excludes_non_pypi_sources_from_discovery() {
+    let dependencies = parse_manifest(
+        Path::new("pyproject.toml"),
+        concat!(
+            "[project]\ndependencies = ['Private_Pkg>=1.2', 'public-pkg>=1.2']\n",
+            "[tool.poetry.dependencies]\n",
+            "private-pkg = {version = '^1.2', source = 'internal'}\n",
+            "public-pkg = {version = '^1.2', source = 'PyPI'}\n",
+        ),
+    )
+    .expect("pyproject");
+    assert_eq!(dependencies.len(), 1);
+    assert_eq!(dependencies[0].name, "public-pkg");
+}
+
+#[test]
+fn checks_requirements_only_when_the_primary_index_is_pypi() {
+    let path = Path::new("requirements.txt");
+    for option in [
+        "--index-url https://user:pass@packages.example.com/simple",
+        "--index-url=https://pypi.org.packages.example.com/simple",
+        "--trusted-host packages.example.com --index-url https://packages.example.com/simple",
+        "-i https://packages.example.com/simple",
+        "-ihttps://packages.example.com/simple",
+        "--no-index",
+        "--index-url \\\nhttps://packages.example.com/simple",
+    ] {
+        let text = format!("private-pkg>=1.2\n{option}\nother-pkg==1.2\n");
+        let dependencies = parse_manifest(path, &text).expect("requirements");
+        assert!(
+            dependencies.is_empty(),
+            "queried a private index's dependencies"
+        );
+    }
+    for option in [
+        "--index-url 'https://pypi.org/simple' # public",
+        "--index-url \\\n https://pypi.org/simple/",
+        "-i https://pypi.org/simple",
+        "# --index-url https://packages.example.com/simple",
+    ] {
+        let text = format!("{option}\npublic-pkg>=1.2\n");
+        assert_eq!(parse_manifest(path, &text).expect("requirements").len(), 1);
+    }
+}
+
+#[test]
 fn pyproject_sections_preserve_source_formatting() {
     let path = Path::new("pyproject.toml");
     let source = r#"[project]
