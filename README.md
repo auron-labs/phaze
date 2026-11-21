@@ -106,7 +106,10 @@ Composer APIs) are skipped. Recursive discovery also ignores `vendor`.
 
 Supported constraints are single `^`, `~`, `>=`, `>`, `=`, or exact versions with
 one to three numeric components and an optional `v` prefix. Updates preserve the
-operator and declared precision: `^7.4` becomes `^8.2`, not `^8.2.1`.
+operator and declared precision for `^`, `~`, and `>=`: `^7.4` becomes `^8.2`,
+not `^8.2.1`. Bare and `=` exact pins write the full selected version, even when
+the original declaration is partial. Exclusive `>` becomes `>=` and also writes
+the full version so the selected release is included.
 Composer semantics apply: `~1.2` allows releases below 2.0, `~1.2.3` below 1.3,
 and `^0.3` below 0.4. Unlike npm's default-mode 0.x exception, Composer's default
 mode always respects its range. Constraints already satisfied without changing

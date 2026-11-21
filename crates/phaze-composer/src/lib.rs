@@ -65,9 +65,14 @@ impl Constraint {
         })
     }
 
-    /// Retain the declared operator, optional v, and numeric precision.
+    /// Retain range precision and optional v; pins include the full selected version.
     pub fn bump(&self, version: &Version) -> String {
-        let numbers = match self.precision {
+        let precision = if matches!(self.operator.as_str(), "^" | "~" | ">=") {
+            self.precision
+        } else {
+            3
+        };
+        let numbers = match precision {
             1 => version.major.to_string(),
             2 => format!("{}.{}", version.major, version.minor),
             _ => format!("{}.{}.{}", version.major, version.minor, version.patch),
@@ -576,8 +581,8 @@ mod tests {
             ("v1.2.3", "v8.2.1"),
             ("V1.2.3", "V8.2.1"),
             (">=5.4", ">=8.2"),
-            (">1", ">=8"),
-            ("=1.2", "=8.2"),
+            (">1", ">=8.2.1"),
+            ("=1.2", "=8.2.1"),
         ] {
             assert_eq!(
                 Constraint::parse(input).expect("constraint").bump(&version),
@@ -623,6 +628,14 @@ mod tests {
     fn exclusive_lower_bound_includes_selected_release() {
         let constraint = Constraint::parse(">1.0.0").expect("constraint");
         assert_eq!(constraint.bump(&Version::new(2, 0, 0)), ">=2.0.0");
+    }
+
+    #[test]
+    fn partial_exact_pins_include_full_selected_version() {
+        for (input, expected) in [("=1.2", "=2.3.4"), ("1.2", "2.3.4"), ("v1", "v2.3.4")] {
+            let constraint = Constraint::parse(input).expect("constraint");
+            assert_eq!(constraint.bump(&Version::new(2, 3, 4)), expected);
+        }
     }
 
     #[test]
