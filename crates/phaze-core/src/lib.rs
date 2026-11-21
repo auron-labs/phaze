@@ -1,0 +1,218 @@
+//! Ecosystem-independent dependency discovery and version selection contracts.
+
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use semver::{Version, VersionReq};
+use serde::{Deserialize, Serialize};
+
+/// A manifest dependency section.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DependencyKind {
+    Prod,
+    Dev,
+    Peer,
+    Optional,
+}
+
+/// A dependency as declared in its source manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependency {
+    pub name: String,
+    pub current: String,
+    pub kind: DependencyKind,
+    pub manifest: PathBuf,
+}
+
+/// A non-deprecated available release, optionally marked as the registry latest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub version: Version,
+    pub latest: bool,
+}
+
+/// The maximum permitted version movement.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Default,
+    Major,
+    Minor,
+    Patch,
+    Latest,
+    Newest,
+}
+
+/// The most significant changed version component.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Diff {
+    None,
+    Patch,
+    Minor,
+    Major,
+}
+
+/// Classify prerelease transitions as patch changes when numeric components match.
+pub fn classify(current: &Version, next: &Version) -> Diff {
+    if current == next {
+        Diff::None
+    } else if current.major != next.major {
+        Diff::Major
+    } else if current.minor != next.minor {
+        Diff::Minor
+    } else {
+        Diff::Patch
+    }
+}
+
+/// A simple range that can be bumped without losing its operator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spec {
+    prefix: String,
+    pub version: Version,
+}
+
+impl Spec {
+    /// Parse exact versions and single ^, ~, >=, >, <=, <, or = ranges.
+    pub fn parse(input: &str) -> Option<Self> {
+        let input = input.trim();
+        let split = input.find(|c: char| c.is_ascii_digit())?;
+        let prefix = &input[..split];
+        if !["", "^", "~", ">=", ">", "<=", "<", "="].contains(&prefix.trim()) {
+            return None;
+        }
+        let version = Version::parse(&input[split..]).ok()?;
+        Some(Self {
+            prefix: prefix.to_owned(),
+            version,
+        })
+    }
+
+    /// Preserve the original range operator when rendering a new version.
+    pub fn bump(&self, version: &Version) -> String {
+        format!("{}{version}", self.prefix)
+    }
+
+    /// Select a newer release; stable tracks exclude prereleases except in newest mode.
+    pub fn select<'a>(&self, releases: &'a [Release], mode: Mode) -> Option<&'a Release> {
+        let range_text = if self.prefix.is_empty() {
+            format!("={}", self.version)
+        } else {
+            self.bump(&self.version)
+        };
+        let range = VersionReq::parse(&range_text).ok()?;
+        releases
+            .iter()
+            .filter(|release| {
+                let v = &release.version;
+                if v <= &self.version {
+                    return false;
+                }
+                if mode != Mode::Newest
+                    && mode != Mode::Latest
+                    && self.version.pre.is_empty()
+                    && !v.pre.is_empty()
+                {
+                    return false;
+                }
+                match mode {
+                    Mode::Default if self.version.major == 0 => v.major == 0,
+                    Mode::Default => range.matches(v),
+                    Mode::Minor => v.major == self.version.major,
+                    Mode::Patch => v.major == self.version.major && v.minor == self.version.minor,
+                    Mode::Latest => release.latest,
+                    Mode::Major | Mode::Newest => true,
+                }
+            })
+            .max_by(|a, b| a.version.cmp(&b.version))
+    }
+}
+
+/// An update ready to display or apply.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Update {
+    pub dependency: Dependency,
+    pub next: String,
+    pub diff: Diff,
+}
+
+/// Shared adapter failures with actionable context.
+#[derive(Debug, thiserror::Error)]
+#[error("{context}: {source}")]
+pub struct EcosystemError {
+    pub context: String,
+    #[source]
+    pub source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+/// Implement this contract in a separate crate for each package ecosystem.
+#[async_trait]
+pub trait Ecosystem: Send + Sync {
+    /// Discover dependency declarations, optionally walking nested projects.
+    async fn detect(
+        &self,
+        directory: &Path,
+        recursive: bool,
+    ) -> Result<Vec<Dependency>, EcosystemError>;
+    /// Resolve non-deprecated releases for a dependency.
+    async fn resolve(&self, dependency: &Dependency) -> Result<Vec<Release>, EcosystemError>;
+    /// Apply updates belonging to one manifest.
+    async fn apply(&self, manifest: &Path, updates: &[Update]) -> Result<(), EcosystemError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn releases() -> Vec<Release> {
+        ["0.9.0", "1.2.4", "1.9.0", "2.0.0", "3.0.0-beta.1"]
+            .into_iter()
+            .map(|v| Release {
+                version: Version::parse(v).expect("valid fixture"),
+                latest: v == "2.0.0",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn modes_and_prefixes() {
+        let releases = releases();
+        for (spec, mode, expected) in [
+            ("^1.2.3", Mode::Default, "1.9.0"),
+            ("~1.2.3", Mode::Default, "1.2.4"),
+            ("1.2.3", Mode::Default, ""),
+            ("^0.1.0", Mode::Default, "0.9.0"),
+            ("^1.2.3", Mode::Major, "2.0.0"),
+            ("^1.2.3", Mode::Minor, "1.9.0"),
+            ("^1.2.3", Mode::Patch, "1.2.4"),
+            ("^1.2.3", Mode::Latest, "2.0.0"),
+            ("^1.2.3", Mode::Newest, "3.0.0-beta.1"),
+        ] {
+            let actual = Spec::parse(spec)
+                .expect("valid fixture")
+                .select(&releases, mode)
+                .map(|r| r.version.to_string())
+                .unwrap_or_default();
+            assert_eq!(actual, expected, "{spec} {mode:?}");
+        }
+        for prefix in ["^", "~", ">=", "", "=", ">", "<", "<="] {
+            let spec = Spec::parse(&format!("{prefix}1.2.3")).expect("valid fixture");
+            assert_eq!(spec.bump(&Version::new(2, 3, 4)), format!("{prefix}2.3.4"));
+        }
+    }
+
+    #[test]
+    fn empty_invalid_and_prerelease() {
+        assert!(Spec::parse("latest").is_none());
+        assert!(Spec::parse("^1.0.0 || ^2.0.0").is_none());
+        let spec = Spec::parse("1.0.0-beta.1").expect("valid fixture");
+        assert!(spec.select(&[], Mode::Major).is_none());
+        let stable = Version::new(1, 0, 0);
+        assert_eq!(classify(&spec.version, &stable), Diff::Patch);
+        assert_eq!(classify(&stable, &stable), Diff::None);
+        assert_eq!(classify(&stable, &Version::new(1, 1, 0)), Diff::Minor);
+        assert_eq!(classify(&stable, &Version::new(2, 0, 0)), Diff::Major);
+    }
+}

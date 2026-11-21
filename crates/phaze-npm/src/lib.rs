@@ -1,0 +1,291 @@
+//! npm registry access and formatting-preserving package.json updates.
+
+use std::{env, fs, path::Path, time::Duration};
+
+use async_trait::async_trait;
+use phaze_core::{Dependency, DependencyKind, Ecosystem, EcosystemError, Release, Spec, Update};
+use reqwest::Client;
+use semver::Version;
+use serde_json::Value;
+use tokio::sync::Semaphore;
+use walkdir::WalkDir;
+
+const SECTIONS: [(&str, DependencyKind); 4] = [
+    ("dependencies", DependencyKind::Prod),
+    ("devDependencies", DependencyKind::Dev),
+    ("peerDependencies", DependencyKind::Peer),
+    ("optionalDependencies", DependencyKind::Optional),
+];
+
+fn error(
+    context: impl Into<String>,
+    source: impl std::error::Error + Send + Sync + 'static,
+) -> EcosystemError {
+    EcosystemError {
+        context: context.into(),
+        source: Box::new(source),
+    }
+}
+
+/// npm adapter with bounded registry concurrency and request timeouts.
+#[derive(Debug)]
+pub struct Npm {
+    registry: String,
+    client: Client,
+    permits: Semaphore,
+}
+
+impl Npm {
+    /// Create an adapter using a registry URL; at most sixteen requests run together.
+    pub fn new(registry: &str) -> Result<Self, EcosystemError> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| error("creating HTTP client", e))?;
+        Ok(Self {
+            registry: registry.trim_end_matches('/').to_owned(),
+            client,
+            permits: Semaphore::new(16),
+        })
+    }
+
+    /// Resolve registry configuration: environment, project .npmrc, home .npmrc, default.
+    pub fn for_project(directory: &Path) -> Result<Self, EcosystemError> {
+        let registry = env::var("npm_config_registry")
+            .ok()
+            .or_else(|| read_registry(&directory.join(".npmrc")))
+            .or_else(|| {
+                env::var_os("HOME")
+                    .or_else(|| env::var_os("USERPROFILE"))
+                    .and_then(|home| read_registry(&Path::new(&home).join(".npmrc")))
+            })
+            .unwrap_or_else(|| "https://registry.npmjs.org".to_owned());
+        Self::new(&registry)
+    }
+}
+
+fn read_registry(path: &Path) -> Option<String> {
+    fs::read_to_string(path).ok()?.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once('=')?;
+        (key.trim() == "registry" && !value.trim().is_empty()).then(|| value.trim().to_owned())
+    })
+}
+
+/// Split a simple npm alias into registry name and supported version range.
+pub fn registry_spec<'a>(name: &'a str, current: &'a str) -> Option<(&'a str, &'a str)> {
+    let (name, spec) = if let Some(alias) = current.strip_prefix("npm:") {
+        alias.rsplit_once('@')?
+    } else {
+        (name, current)
+    };
+    Spec::parse(spec)?;
+    Some((name, spec))
+}
+
+/// Keep an npm alias wrapper while replacing its inner version range.
+pub fn updated_spec(current: &str, next: &str) -> String {
+    current
+        .strip_prefix("npm:")
+        .and_then(|alias| alias.rsplit_once('@'))
+        .map_or_else(|| next.to_owned(), |(name, _)| format!("npm:{name}@{next}"))
+}
+
+/// Parse supported registry dependencies, skipping unsupported protocols and ranges.
+pub fn parse_manifest(path: &Path, text: &str) -> Result<Vec<Dependency>, EcosystemError> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| error(format!("parsing {}", path.display()), e))?;
+    let mut dependencies = Vec::new();
+    for (section, kind) in SECTIONS {
+        if let Some(values) = value.get(section).and_then(Value::as_object) {
+            for (name, spec) in values {
+                if let Some(current) = spec
+                    .as_str()
+                    .filter(|spec| registry_spec(name, spec).is_some())
+                {
+                    dependencies.push(Dependency {
+                        name: name.clone(),
+                        current: current.to_owned(),
+                        kind,
+                        manifest: path.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    Ok(dependencies)
+}
+
+#[async_trait]
+impl Ecosystem for Npm {
+    async fn detect(
+        &self,
+        directory: &Path,
+        recursive: bool,
+    ) -> Result<Vec<Dependency>, EcosystemError> {
+        let mut manifests = Vec::new();
+        if recursive {
+            for entry in WalkDir::new(directory)
+                .follow_links(false)
+                .into_iter()
+                .filter_entry(|entry| {
+                    !["node_modules", ".git"]
+                        .iter()
+                        .any(|name| entry.file_name() == *name)
+                })
+            {
+                let entry = entry.map_err(|e| error("walking project", e))?;
+                if entry.file_type().is_file() && entry.file_name() == "package.json" {
+                    manifests.push(entry.into_path());
+                }
+            }
+        } else if directory.join("package.json").is_file() {
+            manifests.push(directory.join("package.json"));
+        }
+        manifests.sort();
+        let mut dependencies = Vec::new();
+        for path in manifests {
+            let text = fs::read_to_string(&path)
+                .map_err(|e| error(format!("reading {}", path.display()), e))?;
+            dependencies.extend(parse_manifest(&path, &text)?);
+        }
+        Ok(dependencies)
+    }
+
+    async fn resolve(&self, dependency: &Dependency) -> Result<Vec<Release>, EcosystemError> {
+        let Some((name, _)) = registry_spec(&dependency.name, &dependency.current) else {
+            return Ok(Vec::new());
+        };
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .map_err(|e| error("acquiring registry permit", e))?;
+        let encoded = name.replace('/', "%2f");
+        let metadata: Value = self
+            .client
+            .get(format!("{}/{encoded}", self.registry))
+            .header("Accept", "application/vnd.npm.install-v1+json")
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| error(format!("fetching {name}"), e))?
+            .json()
+            .await
+            .map_err(|e| error(format!("decoding {name}"), e))?;
+        let latest = metadata
+            .pointer("/dist-tags/latest")
+            .and_then(Value::as_str);
+        Ok(metadata
+            .get("versions")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(version, data)| {
+                if data
+                    .get("deprecated")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.is_empty())
+                {
+                    return None;
+                }
+                Some(Release {
+                    version: Version::parse(version).ok()?,
+                    latest: latest == Some(version),
+                })
+            })
+            .collect())
+    }
+
+    async fn apply(&self, manifest: &Path, updates: &[Update]) -> Result<(), EcosystemError> {
+        let text = fs::read_to_string(manifest)
+            .map_err(|e| error(format!("reading {}", manifest.display()), e))?;
+        let output = rewrite_manifest(&text, updates)?;
+        fs::write(manifest, output).map_err(|e| error(format!("writing {}", manifest.display()), e))
+    }
+}
+
+/// Rewrite only version string tokens, preserving all other bytes of valid JSON.
+pub fn rewrite_manifest(text: &str, updates: &[Update]) -> Result<String, EcosystemError> {
+    let _: Value =
+        serde_json::from_str(text).map_err(|e| error("parsing manifest before writing", e))?;
+    let mut tokens = Vec::new();
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'"' {
+            let start = index;
+            index += 1;
+            while index < bytes.len() {
+                match bytes[index] {
+                    b'\\' => index += 2,
+                    b'"' => {
+                        index += 1;
+                        break;
+                    }
+                    _ => index += 1,
+                }
+            }
+            tokens.push((start, index));
+        } else {
+            if !bytes[index].is_ascii_whitespace() {
+                tokens.push((index, index + 1));
+            }
+            index += 1;
+        }
+    }
+    let mut depth = 0usize;
+    let mut section = None;
+    let mut edits = Vec::new();
+    for (i, &(start, end)) in tokens.iter().enumerate() {
+        let token = &text[start..end];
+        if token == "{" {
+            depth += 1;
+        }
+        if token == "}" {
+            depth = depth.saturating_sub(1);
+            if depth == 1 {
+                section = None;
+            }
+        }
+        if !token.starts_with('"') {
+            continue;
+        }
+        let key: String =
+            serde_json::from_str(token).map_err(|e| error("decoding manifest key", e))?;
+        if tokens.get(i + 1).is_none_or(|&(s, e)| &text[s..e] != ":") {
+            continue;
+        }
+        if depth == 1 {
+            section = SECTIONS
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, kind)| *kind);
+        }
+        if depth == 2
+            && let Some(kind) = section
+            && let Some(&(s, e)) = tokens.get(i + 2)
+        {
+            for update in updates
+                .iter()
+                .filter(|u| u.dependency.kind == kind && u.dependency.name == key)
+            {
+                let old: String = serde_json::from_str(&text[s..e])
+                    .map_err(|e| error("decoding dependency version", e))?;
+                if old != update.dependency.current {
+                    return Err(error(
+                        "manifest changed since discovery",
+                        std::io::Error::other(key.clone()),
+                    ));
+                }
+                let replacement = serde_json::to_string(&update.next)
+                    .map_err(|e| error("encoding version", e))?;
+                edits.push((s, e, replacement));
+            }
+        }
+    }
+    let mut output = text.to_owned();
+    for (start, end, replacement) in edits.into_iter().rev() {
+        output.replace_range(start..end, &replacement);
+    }
+    Ok(output)
+}

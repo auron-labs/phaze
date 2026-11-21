@@ -1,0 +1,30 @@
+[package]
+name = "phaze-cli"
+description = "Check and update project dependencies across ecosystems"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "phaze"
+path = "src/main.rs"
+
+[dependencies]
+phaze-core.workspace = true
+phaze-npm.workspace = true
+clap.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+globset.workspace = true
+
+[dev-dependencies]
+assert_cmd.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true
