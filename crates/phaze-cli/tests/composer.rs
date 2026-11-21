@@ -94,18 +94,15 @@ async fn composer_check_write_filters_and_mixed_project() {
 async fn empty_unsupported_missing_and_error_projects() {
     let directory = tempfile::tempdir().expect("directory");
     let output = command()
+        .arg("--json")
         .arg("--cwd")
         .arg(directory.path())
         .assert()
-        .code(2)
+        .success()
         .get_output()
-        .stderr
+        .stdout
         .clone();
-    assert!(
-        String::from_utf8(output)
-            .expect("UTF-8")
-            .contains("no supported manifest")
-    );
+    assert_eq!(output, b"[]\n");
     let manifest = directory.path().join("composer.json");
     fs::write(
         &manifest,

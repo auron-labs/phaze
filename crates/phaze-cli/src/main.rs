@@ -132,32 +132,6 @@ async fn run(args: Args) -> Result<bool> {
             "unknown ecosystem: {requested}"
         );
     }
-    let mut manifests = walkdir::WalkDir::new(&directory)
-        .max_depth(if args.recursive { usize::MAX } else { 1 })
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            !["vendor", "node_modules", "target", ".git"]
-                .iter()
-                .any(|name| entry.file_name() == *name)
-        });
-    let mut supported = false;
-    for entry in &mut manifests {
-        let entry = entry.context("discovering supported manifests")?;
-        if ["package.json", "composer.json", "Cargo.toml"]
-            .iter()
-            .any(|name| entry.file_name() == *name)
-            && entry.path().is_file()
-        {
-            supported = true;
-            break;
-        }
-    }
-    anyhow::ensure!(
-        supported,
-        "no supported manifest found in {}",
-        directory.display()
-    );
     let include: Vec<_> = args
         .include
         .iter()
