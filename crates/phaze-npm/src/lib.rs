@@ -320,6 +320,8 @@ impl Ecosystem for Npm {
 
 fn atomic_write(manifest: &Path, output: &[u8]) -> Result<(), EcosystemError> {
     let write = || -> std::io::Result<()> {
+        let target = fs::canonicalize(manifest)?;
+        let manifest = target.as_path();
         let parent = manifest
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
@@ -340,6 +342,38 @@ fn atomic_write(manifest: &Path, output: &[u8]) -> Result<(), EcosystemError> {
 #[cfg(test)]
 mod atomic_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_updates_target_without_replacing_link() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let target_directory = directory.path().join("actual");
+        fs::create_dir(&target_directory).expect("target directory");
+        let target = target_directory.join("package.json");
+        fs::write(&target, "original").expect("fixture manifest");
+        let link = directory.path().join("package.json");
+        std::os::unix::fs::symlink("actual/package.json", &link).expect("manifest symlink");
+
+        atomic_write(&link, b"updated").expect("atomic replacement through symlink");
+
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("link metadata")
+                .is_symlink()
+        );
+        assert_eq!(
+            fs::read_link(&link).expect("link target"),
+            Path::new("actual/package.json")
+        );
+        assert_eq!(
+            fs::read_to_string(&target).expect("target content"),
+            "updated"
+        );
+        assert_eq!(
+            fs::read_to_string(&link).expect("linked content"),
+            "updated"
+        );
+    }
 
     #[test]
     fn replacement_and_failure_preserve_original() {
