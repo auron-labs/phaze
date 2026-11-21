@@ -621,7 +621,7 @@ impl Ecosystem for Go {
         let mut versions: Vec<(String, Version)> = list
             .lines()
             .map(str::trim)
-            .filter(|raw| !is_pseudo(raw) && !excluded.iter().any(|e| e == raw))
+            .filter(|raw| !is_pseudo(raw))
             .filter_map(|raw| Some((raw.to_owned(), parse_version(raw)?)))
             .collect();
         let highest = versions
@@ -630,6 +630,7 @@ impl Ecosystem for Go {
             .max_by(|a, b| a.1.cmp(&b.1))
             .or_else(|| versions.iter().max_by(|a, b| a.1.cmp(&b.1)))
             .map(|(raw, _)| raw.clone());
+        versions.retain(|(raw, _)| !excluded.contains(raw));
         if let Some(highest) = highest {
             let version = escape(&highest)
                 .ok_or_else(|| message("invalid Go module version", highest.clone()))?;

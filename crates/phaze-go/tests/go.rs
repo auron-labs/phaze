@@ -273,3 +273,32 @@ async fn proxy_resolution_detection_and_write() {
         assert!(!message.contains("hunter2"), "{message}");
     }
 }
+
+#[tokio::test]
+async fn excluded_newest_release_still_supplies_retractions() {
+    let server = MockServer::start().await;
+    Mock::given(path("/example.com/mod/@v/list"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("v1.0.0\nv1.1.0\nv1.2.0\n"))
+        .mount(&server)
+        .await;
+    Mock::given(path("/example.com/mod/@v/v1.2.0.mod"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string("module example.com/mod\n\nretract v1.1.0\n"),
+        )
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().expect("directory");
+    let manifest = directory.path().join("go.mod");
+    fs::write(
+        &manifest,
+        "module example.com/app\n\nrequire example.com/mod v1.0.0\n\nexclude example.com/mod v1.2.0\n",
+    )
+    .expect("manifest");
+    let go = Go::new(&server.uri(), "").expect("client");
+    let mut dep = dependency("v1.0.0");
+    dep.manifest = manifest;
+    let releases = go.resolve(&dep).await.expect("resolve");
+    let versions: Vec<_> = releases.iter().map(|r| r.version.to_string()).collect();
+    assert_eq!(versions, ["1.0.0"]);
+}
