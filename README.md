@@ -45,7 +45,9 @@ Name filters accept comma-separated globs and `/regex/`; exclude wins over inclu
 directories. Simple aliases such as `npm:actual-name@^1.2.3` are supported.
 Non-registry references, tags, wildcard/partial versions, and compound ranges are
 left alone. Supported ranges are a full semver with an optional `^`, `~`, `>=`, `>`,
-`<=`, `<`, or `=` prefix. Writing changes only version string tokens, preserving
+`<=`, `<`, or `=` prefix. Upper-bound-only ranges (`<`, `<=`) are never updated;
+exclusive lower bounds (`>`) become `>=` so the selected release is included.
+Writing changes only version string tokens, preserving
 key order, whitespace, indentation, and trailing newlines (including their absence).
 
 Registry precedence: `npm_config_registry`, project `.npmrc` `registry=`, home

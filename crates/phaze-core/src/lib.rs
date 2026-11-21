@@ -90,13 +90,21 @@ impl Spec {
         })
     }
 
-    /// Preserve the original range operator when rendering a new version.
+    /// Preserve range operators, making exclusive lower bounds include the selected release.
     pub fn bump(&self, version: &Version) -> String {
-        format!("{}{version}", self.prefix)
+        let prefix = if self.prefix.trim() == ">" {
+            ">="
+        } else {
+            &self.prefix
+        };
+        format!("{prefix}{version}")
     }
 
     /// Select a newer release; stable tracks exclude prereleases except in newest mode.
     pub fn select<'a>(&self, releases: &'a [Release], mode: Mode) -> Option<&'a Release> {
+        if matches!(self.prefix.trim(), "<" | "<=") {
+            return None;
+        }
         let range_text = if self.prefix.is_empty() {
             format!("={}", self.version)
         } else {
@@ -197,9 +205,37 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(actual, expected, "{spec} {mode:?}");
         }
-        for prefix in ["^", "~", ">=", "", "=", ">", "<", "<="] {
+        for prefix in ["^", "~", ">=", "", "=", "<", "<="] {
             let spec = Spec::parse(&format!("{prefix}1.2.3")).expect("valid fixture");
             assert_eq!(spec.bump(&Version::new(2, 3, 4)), format!("{prefix}2.3.4"));
+        }
+    }
+
+    #[test]
+    fn exclusive_lower_and_upper_bounds() {
+        let releases = releases();
+        let spec = Spec::parse(">1.0.0").expect("valid lower bound");
+        let selected = spec.select(&releases, Mode::Major).expect("new release");
+        let bumped = spec.bump(&selected.version);
+        assert_eq!(bumped, ">=2.0.0");
+        assert!(
+            VersionReq::parse(&bumped)
+                .expect("valid bumped range")
+                .matches(&selected.version)
+        );
+        assert!(spec.select(&[], Mode::Major).is_none());
+        for bound in ["<1.0.0", "<=1.0.0", "<0.1.0", "<=0.1.0"] {
+            let spec = Spec::parse(bound).expect("valid upper bound");
+            for mode in [
+                Mode::Default,
+                Mode::Major,
+                Mode::Minor,
+                Mode::Patch,
+                Mode::Latest,
+                Mode::Newest,
+            ] {
+                assert!(spec.select(&releases, mode).is_none(), "{bound} {mode:?}");
+            }
         }
     }
 
