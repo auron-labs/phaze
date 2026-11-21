@@ -846,6 +846,7 @@ dependencies = [
  "phaze-cargo",
  "phaze-composer",
  "phaze-core",
+ "phaze-go",
  "phaze-npm",
  "regex",
  "serde_json",
@@ -878,6 +879,22 @@ dependencies = [
  "semver",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "phaze-go"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "globset",
+ "phaze-core",
+ "regex",
+ "reqwest",
+ "semver",
+ "tempfile",
+ "tokio",
+ "walkdir",
+ "wiremock",
 ]
 
 [[package]]
