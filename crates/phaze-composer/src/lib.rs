@@ -237,13 +237,6 @@ impl Composer {
 
 fn package(name: &str) -> bool {
     name.contains('/')
-        && !matches!(
-            name,
-            "php" | "hhvm" | "composer" | "composer-plugin-api" | "composer-runtime-api"
-        )
-        && !["php-", "ext-", "lib-"]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
 }
 
 /// Read supported require and require-dev declarations.
@@ -635,6 +628,26 @@ mod tests {
         for (input, expected) in [("=1.2", "=2.3.4"), ("1.2", "2.3.4"), ("v1", "v2.3.4")] {
             let constraint = Constraint::parse(input).expect("constraint");
             assert_eq!(constraint.bump(&Version::new(2, 3, 4)), expected);
+        }
+    }
+
+    #[test]
+    fn platform_filter_keeps_php_vendors() {
+        for name in ["php-http/discovery", "php-di/php-di", "vendor/package"] {
+            assert!(package(name), "{name}");
+        }
+        for name in [
+            "php",
+            "php-64bit",
+            "hhvm",
+            "ext-json",
+            "lib-curl",
+            "composer",
+            "composer-plugin-api",
+            "composer-runtime-api",
+            "other",
+        ] {
+            assert!(!package(name), "{name}");
         }
     }
 
