@@ -220,12 +220,15 @@ impl Go {
             };
             let response = self.client.get(format!("{url}/{path}")).send().await;
             match response {
-                Ok(response) if response.status().is_success() => {
-                    return response
-                        .text()
-                        .await
-                        .map_err(|e| error(format!("reading {module} metadata"), e.without_url()));
-                }
+                Ok(response) if response.status().is_success() => match response.text().await {
+                    Ok(body) => return Ok(body),
+                    Err(e) if any_error => {
+                        missing = Some(format!("{label}: {}; ", e.without_url()));
+                    }
+                    Err(e) => {
+                        return Err(error(format!("reading {module} metadata"), e.without_url()));
+                    }
+                },
                 Ok(response)
                     if any_error
                         || matches!(
