@@ -844,12 +844,29 @@ dependencies = [
  "futures",
  "globset",
  "phaze-cargo",
+ "phaze-composer",
  "phaze-core",
  "phaze-npm",
  "regex",
  "serde_json",
  "tempfile",
  "tokio",
+ "wiremock",
+]
+
+[[package]]
+name = "phaze-composer"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "phaze-core",
+ "regex",
+ "reqwest",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "walkdir",
  "wiremock",
 ]
 

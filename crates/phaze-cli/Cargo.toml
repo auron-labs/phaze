@@ -14,6 +14,8 @@ path = "src/main.rs"
 phaze-core.workspace = true
 phaze-npm.workspace = true
 phaze-cargo.workspace = true
+phaze-composer = { path = "../phaze-composer" }
+walkdir.workspace = true
 clap.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

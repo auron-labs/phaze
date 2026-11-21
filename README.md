@@ -2,7 +2,8 @@
 
 A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
 Check a project's dependencies, review newer versions, then write the updates.
-Supports npm `package.json` and Rust `Cargo.toml` projects, including mixed repositories.
+Supports npm `package.json`, Rust `Cargo.toml`, and PHP Composer `composer.json`
+projects, including mixed repositories.
 No ecosystem runtime is needed to check or write manifests.
 
 ## Install
@@ -97,11 +98,40 @@ written), **2** argument, manifest, registry, or install error. JSON stdout is a
 array of updates, with ecosystem, dependency name/current/kind/manifest, next spec, and diff.
 Human output uses major/minor/patch coloring on terminals and respects `NO_COLOR`.
 
+## Composer
+
+Composer checks `require` and `require-dev`; `--prod` and `--dev` select these
+sections respectively. Platform requirements (PHP, extensions, libraries, and
+Composer APIs) are skipped. Recursive discovery also ignores `vendor`.
+
+Supported constraints are single `^`, `~`, `>=`, `>`, `=`, or exact versions with
+one to three numeric components and an optional `v` prefix. Updates preserve the
+operator and declared precision: `^7.4` becomes `^8.2`, not `^8.2.1`.
+Composer semantics apply: `~1.2` allows releases below 2.0, `~1.2.3` below 1.3,
+and `^0.3` below 0.4. Unlike npm's default-mode 0.x exception, Composer's default
+mode always respects its range. Constraints already satisfied without changing
+the version string are not reported as updates. Compounds, wildcards (including
+`*` and `1.2.*`), stability flags (`@dev`, `@stable`), dev branches, and upper
+bounds (`<`, `<=`) are left alone. Stable dependencies exclude prereleases except
+in `newest`. Latest means the highest stable release on Packagist. Representable
+Composer alpha/beta/RC/patch suffixes are normalized to semver prereleases;
+unrepresentable versions (including four-part versions) are skipped.
+
+Metadata comes from Packagist v2 at `https://repo.packagist.org`, with 16 concurrent
+requests and a 30-second timeout. Set `PHAZE_PACKAGIST_URL` to override this URL.
+Private/custom repositories in composer.json `repositories` are not supported yet.
+`--install` runs `composer update <changed package names>` after writing, rather
+than `composer install`, because the lockfile is stale. In recursive mode it runs
+once in each changed manifest's directory, with only that manifest's changed
+package names. No Composer command is run when no packages changed. Formatting,
+permissions, and manifest symlinks are preserved when writing.
+
 ## Architecture
 
 - `phaze-core`: dependency/release/update models, async `Ecosystem` contract, semver selection.
 - `phaze-npm`: discovery, registry configuration/HTTP, package.json parsing and writing.
 - `phaze-cargo`: TOML manifests, Cargo range semantics, and crates.io sparse metadata.
+- `phaze-composer`: Composer constraints, Packagist metadata, composer.json discovery and writing.
 - `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
 
 To add an ecosystem, create a `crates/phaze-<ecosystem>` crate depending on
