@@ -45,7 +45,7 @@ Name filters accept comma-separated globs and `/regex/`; exclude wins over inclu
 
 `-r` scans nested projects/workspaces, ignoring `node_modules`, `.git`, and symlinked
 directories. Simple aliases such as `npm:actual-name@^1.2.3` are supported.
-Non-registry references, tags, wildcard/partial versions, and compound ranges are
+Non-registry references, tags, wildcard versions, and compound ranges are
 left alone. Supported ranges are a numeric version with an optional `^`, `~`, `>=`, `>`,
 `<=`, `<`, or `=` prefix. Upper-bound-only ranges (`<`, `<=`) are never updated;
 exclusive lower bounds (`>`) become `>=` so the selected release is included.
@@ -118,5 +118,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Tests use isolated mock registries, not the public npm service. CI runs these checks
+Tests use isolated mock registries, not public registry services. CI runs these checks
 on Linux, macOS, and Windows. Licensed under MIT.
