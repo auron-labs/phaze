@@ -15,6 +15,7 @@ use phaze_composer::Composer;
 use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Update};
 use phaze_go::Go;
 use phaze_npm::Npm;
+use phaze_python::Python;
 use regex::Regex;
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
@@ -269,5 +270,6 @@ fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {
         Box::new(Cargo::from_env()?),
         Box::new(Composer::from_env()?),
         Box::new(Go::from_env()?),
+        Box::new(Python::from_env()?),
     ])
 }

@@ -2,8 +2,8 @@
 
 A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
 Check a project's dependencies, review newer versions, then write the updates.
-Supports npm `package.json`, Rust `Cargo.toml`, PHP Composer `composer.json`, and Go
-`go.mod` projects, including mixed repositories.
+Supports npm `package.json`, Rust `Cargo.toml`, PHP Composer `composer.json`, Go `go.mod`,
+and Python `pyproject.toml` and `requirements*.txt`, including mixed repositories.
 No ecosystem runtime is needed to check or write manifests.
 
 ## Install
@@ -23,14 +23,14 @@ phaze                        # respect declared ranges (0.x stays within major 0
 phaze major                  # newest stable release, including breaking changes
 phaze minor                  # stay within the current major
 phaze patch                  # stay within the current major and minor
-phaze latest                 # use the registry's latest dist-tag
-phaze newest                 # highest semver, including prereleases (not publish date)
+phaze latest                 # use the registry's latest release
+phaze newest                 # highest version, including prereleases (not publish date)
 phaze major -w               # write updates, retaining range operators
 phaze major -rw --install    # recursive updates, then package-manager install
 phaze --cwd ./frontend --dev
 phaze --prod --include 'react*,@types/*' --exclude '/^react-native/'
 phaze --json --fail-on-outdated
-phaze major --ecosystem cargo # restrict to Cargo (also npm, composer, go)
+phaze major --ecosystem cargo # restrict to Cargo (also npm, composer, go, python)
 ```
 
 For npm, the default mode keeps the declared range, except `0.x` dependencies may move to newer
@@ -61,7 +61,10 @@ metadata with a limit of 16 concurrent requests and a 30-second timeout. Registr
 authentication and scoped registry configuration are not implemented yet.
 
 `--install` requires `--write`. For npm it runs install at `--cwd` using the lockfile-detected
-pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. It does not run scripts
+aube/pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. Aube is detected
+from `aube-lock.yaml` (preferred over other lockfiles), or `packageManager: "aube@..."`
+when no supported lockfile exists, and runs `aube install`. Existing lockfiles from
+other managers retain their detection even though aube can also read them. It does not run scripts
 unless you explicitly request installation. Recursive mode still installs only once,
 at the supplied root. Installer output goes to stderr in JSON mode.
 
@@ -76,7 +79,7 @@ Recursive discovery ignores `target`, `node_modules`, `vendor`, and hidden direc
 (except the explicitly supplied root), and does not follow directory symlinks.
 
 Default mode follows Cargo's caret semantics for bare requirements, including the
-stricter `0.x` compatibility rules. Bare versions stay bare. All ecosystems preserve
+stricter `0.x` compatibility rules. Bare versions stay bare. Cargo preserves
 numeric precision when updating: `1` → `2`, `0.4` → `0.5`, `1.0` → `1.4` in minor mode,
 and `^1.2` → `^2.5`. If the rendered requirement would not change, no update is reported.
 Compound constraints and wildcard requirements are currently skipped.
@@ -157,6 +160,35 @@ Settings written with `go env -w` are not read. `--install` runs `go mod tidy` i
 module's directory, which refreshes `go.sum` and may also raise the `go` directive, add or
 remove indirect requirements, and download a newer toolchain when a dependency requires one.
 
+## Python
+
+Python support reads PEP 621 project and optional dependencies, PEP 735
+dependency groups, Poetry dependencies and dev groups, and `requirements*.txt`.
+`--prod` includes optional dependencies and requirements files; `--dev` selects
+dependency groups and Poetry dev dependencies. Recursive discovery skips hidden
+directories, virtual environments, and common dependency/build directories.
+
+Single PEP 440 pins (`==`), lower bounds (`>=`, `>`), compatible releases
+(`~=`), and Poetry bare pins, caret, and tilde ranges can be updated. Default
+mode stays within the declared range. Other modes can move its leading
+constraint but must still satisfy any remaining comma-separated PEP 440
+constraints. Upper-bound-only, wildcard, unversioned, alternate-source,
+direct-reference, and hashed requirements are left alone. Requirements files
+with a non-PyPI effective primary index or `--no-index` are skipped. Pip includes
+and dependency line continuations are not expanded. A dependency declared in both PEP 621 and
+Poetry's main table must share an update target. Separate PEP 621 declarations
+keep independent targets within the unchanged Poetry constraint. Writes replace
+only the version specifier, retaining extras, environment markers, comments, and
+formatting, including UTF-8 and UTF-16 byte-order marks in requirements files.
+
+Metadata comes from PyPI's project JSON API at `https://pypi.org`. Set
+`PHAZE_PYPI_URL` to override the base URL. Releases with no non-yanked files
+are skipped. `latest` uses PyPI's reported project version, while `newest`
+uses PEP 440 ordering and can select prereleases. Other modes exclude
+prereleases for stable dependencies. Checks do not evaluate interpreter or
+platform compatibility. `--install` does not run a Python package manager or
+refresh Python lockfiles.
+
 ## Architecture
 
 - `phaze-core`: dependency/release/update models, async `Ecosystem` contract, semver selection.
@@ -164,6 +196,7 @@ remove indirect requirements, and download a newer toolchain when a dependency r
 - `phaze-cargo`: TOML manifests, Cargo range semantics, and crates.io sparse metadata.
 - `phaze-composer`: Composer constraints, Packagist metadata, composer.json discovery and writing.
 - `phaze-go`: go.mod parsing and writing, Go version rules, and module proxy metadata.
+- `phaze-python`: Python manifest discovery and writing, PEP 440 constraints, PyPI metadata.
 - `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
 
 To add an ecosystem, create a `crates/phaze-<ecosystem>` crate depending on
