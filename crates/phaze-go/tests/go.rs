@@ -258,6 +258,14 @@ async fn proxy_resolution_detection_and_write() {
         message.contains("unsupported GOPROXY entry (file)"),
         "{message}"
     );
+    let fallback = Go::new(&format!("file:///srv/modules|{}", server.uri()), "").expect("client");
+    let message = fallback
+        .resolve(&missing)
+        .await
+        .expect_err("missing")
+        .to_string();
+    assert!(message.contains("404"), "{message}");
+    assert!(!fallback.resolve(toml).await.expect("fallback").is_empty());
     let secret = server.uri().replace("http://", "http://user:hunter2@");
     for proxy in [
         secret.clone(),

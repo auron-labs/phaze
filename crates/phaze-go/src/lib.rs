@@ -54,7 +54,11 @@ enum Source {
     },
     Direct,
     Off,
-    Unsupported(String),
+    /// A non-HTTP entry phaze cannot query, kept so lookups never skip past it silently.
+    Unsupported {
+        scheme: String,
+        any_error: bool,
+    },
 }
 
 fn sources(value: &str) -> Vec<Source> {
@@ -79,12 +83,13 @@ fn sources(value: &str) -> Vec<Source> {
                     any_error: separator == b'|',
                 });
             }
-            other => sources.push(Source::Unsupported(
-                other
+            other => sources.push(Source::Unsupported {
+                scheme: other
                     .split_once("://")
                     .map_or(other, |(scheme, _)| scheme)
                     .to_owned(),
-            )),
+                any_error: separator == b'|',
+            }),
         }
     }
     if sources.is_empty() {
@@ -208,13 +213,17 @@ impl Go {
                         "module lookups are disabled by GOPROXY=off",
                     ));
                 }
-                Source::Unsupported(scheme) => {
+                Source::Unsupported { scheme, any_error } => {
+                    let detail = format!(
+                        "unsupported GOPROXY entry ({scheme}); only HTTP(S) proxies are supported"
+                    );
+                    if *any_error {
+                        missing = Some(format!("{detail}; "));
+                        continue;
+                    }
                     return Err(message(
                         format!("fetching {module}"),
-                        format!(
-                            "{}unsupported GOPROXY entry ({scheme}); only HTTP(S) proxies are supported",
-                            missing.unwrap_or_default()
-                        ),
+                        format!("{}{detail}", missing.unwrap_or_default()),
                     ));
                 }
             };
