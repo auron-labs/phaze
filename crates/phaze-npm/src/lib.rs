@@ -1,6 +1,6 @@
 //! npm registry access and formatting-preserving package.json updates.
 
-use std::{env, fs, path::Path, time::Duration};
+use std::{env, fs, io::Write, path::Path, time::Duration};
 
 use async_trait::async_trait;
 use phaze_core::{Dependency, DependencyKind, Ecosystem, EcosystemError, Release, Spec, Update};
@@ -200,7 +200,55 @@ impl Ecosystem for Npm {
         let text = fs::read_to_string(manifest)
             .map_err(|e| error(format!("reading {}", manifest.display()), e))?;
         let output = rewrite_manifest(&text, updates)?;
-        fs::write(manifest, output).map_err(|e| error(format!("writing {}", manifest.display()), e))
+        atomic_write(manifest, output.as_bytes())
+    }
+}
+
+fn atomic_write(manifest: &Path, output: &[u8]) -> Result<(), EcosystemError> {
+    let write = || -> std::io::Result<()> {
+        let parent = manifest
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let permissions = fs::metadata(manifest)?.permissions();
+        let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+        temporary.write_all(output)?;
+        temporary.as_file().set_permissions(permissions)?;
+        temporary.as_file().sync_all()?;
+        temporary
+            .persist(manifest)
+            .map_err(|failure| failure.error)?;
+        Ok(())
+    };
+    write().map_err(|e| error(format!("writing {}", manifest.display()), e))
+}
+
+#[cfg(test)]
+mod atomic_tests {
+    use super::*;
+
+    #[test]
+    fn replacement_and_failure_preserve_original() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let manifest = directory.path().join("package.json");
+        fs::write(&manifest, "original").expect("fixture manifest");
+        let permissions = fs::metadata(&manifest).expect("metadata").permissions();
+        atomic_write(&manifest, b"updated").expect("atomic replacement");
+        assert_eq!(
+            fs::read_to_string(&manifest).expect("updated manifest"),
+            "updated"
+        );
+        assert_eq!(
+            fs::metadata(&manifest).expect("metadata").permissions(),
+            permissions
+        );
+        assert!(atomic_write(&directory.path().join("missing/package.json"), b"failure").is_err());
+        assert_eq!(
+            fs::read_to_string(&manifest).expect("unchanged manifest"),
+            "updated"
+        );
+        atomic_write(&manifest, b"").expect("empty replacement");
+        assert!(fs::read(&manifest).expect("empty manifest").is_empty());
     }
 }
 
