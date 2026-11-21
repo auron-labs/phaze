@@ -52,6 +52,7 @@ enum Source {
     },
     Direct,
     Off,
+    Unsupported(String),
 }
 
 fn sources(value: &str) -> Vec<Source> {
@@ -74,7 +75,12 @@ fn sources(value: &str) -> Vec<Source> {
                     any_error: separator == b'|',
                 });
             }
-            _ => {}
+            other => sources.push(Source::Unsupported(
+                other
+                    .split_once("://")
+                    .map_or(other, |(scheme, _)| scheme)
+                    .to_owned(),
+            )),
         }
     }
     if sources.is_empty() {
@@ -178,6 +184,15 @@ impl Go {
                     return Err(message(
                         format!("fetching {module}"),
                         "module lookups are disabled by GOPROXY=off",
+                    ));
+                }
+                Source::Unsupported(scheme) => {
+                    return Err(message(
+                        format!("fetching {module}"),
+                        format!(
+                            "{}unsupported GOPROXY entry ({scheme}); only HTTP(S) proxies are supported",
+                            missing.unwrap_or_default()
+                        ),
                     ));
                 }
             };

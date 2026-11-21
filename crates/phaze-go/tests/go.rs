@@ -252,4 +252,10 @@ async fn proxy_resolution_detection_and_write() {
             .to_string()
             .contains("off")
     );
+    let local = Go::new("file:///srv/modules", "").expect("client");
+    let message = local.resolve(&missing).await.expect_err("file").to_string();
+    assert!(
+        message.contains("unsupported GOPROXY entry (file)"),
+        "{message}"
+    );
 }
