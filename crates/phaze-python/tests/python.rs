@@ -6,6 +6,36 @@ use phaze_python::{Python, parse_manifest, rewrite_manifest};
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
+#[tokio::test]
+async fn pep621_and_poetry_declarations_share_an_update_target() {
+    let server = MockServer::start().await;
+    Mock::given(path("/pypi/demo-pkg/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "info": {"version":"2.1"},
+            "releases": {"1.9":[{}], "2.1":[{}]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let path = Path::new("pyproject.toml");
+    let source = concat!(
+        "[project]\ndependencies = ['Demo_Pkg>=1.2,<2']\n",
+        "[tool.poetry.dependencies]\ndemo-pkg = '^1.2'\n",
+    );
+    let dependencies = parse_manifest(path, source).expect("manifest");
+    let adapter = Python::new(&server.uri()).expect("adapter");
+    let mut updates = Vec::new();
+    for dependency in dependencies {
+        let releases = adapter.resolve(&dependency).await.expect("releases");
+        updates.extend(adapter.update(&dependency, &releases, Mode::Major));
+    }
+    assert_eq!(
+        rewrite_manifest(path, source, &updates).expect("rewrite"),
+        source.replace("1.2", "1.9"),
+    );
+    assert_eq!(updates.len(), 1);
+}
+
 #[test]
 fn pyproject_sections_preserve_source_formatting() {
     let path = Path::new("pyproject.toml");

@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -7,7 +8,7 @@ use regex::Regex;
 use toml_edit::{Document, Item, TableLike, Value};
 
 use crate::error;
-use crate::version::{Constraint, Dialect};
+use crate::version::{CONSTRAINT_SEPARATOR, Constraint, Dialect};
 
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\z").expect("package name")
@@ -40,7 +41,7 @@ pub(crate) fn is_manifest(path: &Path) -> bool {
 
 struct Entry {
     dependency: Dependency,
-    span: Range<usize>,
+    spans: Vec<Range<usize>>,
 }
 
 fn trimmed_range(text: &str) -> Range<usize> {
@@ -80,7 +81,7 @@ fn entry(
             kind,
             manifest: path.to_owned(),
         },
-        span,
+        spans: vec![span],
     })
 }
 
@@ -201,33 +202,113 @@ fn table<'a>(root: &'a Item, keys: &[&str]) -> Option<&'a dyn TableLike> {
         .as_table_like()
 }
 
+fn shared_dependencies(
+    project: Vec<Entry>,
+    project_names: BTreeMap<String, usize>,
+    poetry: Option<&dyn TableLike>,
+    path: &Path,
+    text: &str,
+) -> Vec<Entry> {
+    let Some(poetry) = poetry else {
+        return project;
+    };
+    let shared: BTreeSet<_> = poetry
+        .iter()
+        .filter(|(name, _)| !name.eq_ignore_ascii_case("python"))
+        .filter_map(|(name, _)| normalized_name(name))
+        .filter(|name| project_names.contains_key(name))
+        .collect();
+    let mut entries = Vec::new();
+    let mut groups: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+    for entry in project {
+        if let Some(name) = normalized_name(&entry.dependency.name)
+            && shared.contains(&name)
+            && entry.dependency.kind != DependencyKind::Dev
+        {
+            groups.entry(name).or_default().push(entry);
+        } else {
+            entries.push(entry);
+        }
+    }
+    for entry in poetry_dependencies(path, text, poetry, DependencyKind::Prod) {
+        if let Some(name) = normalized_name(&entry.dependency.name)
+            && shared.contains(&name)
+        {
+            let Some(mut declarations) = groups.remove(&name) else {
+                continue;
+            };
+            if declarations.len() != project_names[&name] {
+                continue;
+            }
+            declarations.push(entry);
+            let mut declarations = declarations.into_iter();
+            let Some(mut combined) = declarations.next() else {
+                continue;
+            };
+            for declaration in declarations {
+                combined.dependency.current.push_str(CONSTRAINT_SEPARATOR);
+                combined
+                    .dependency
+                    .current
+                    .push_str(&declaration.dependency.current);
+                if declaration.dependency.kind == DependencyKind::Prod {
+                    combined.dependency.kind = DependencyKind::Prod;
+                }
+                combined.spans.extend(declaration.spans);
+            }
+            entries.push(combined);
+        } else {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
 fn pyproject(path: &Path, text: &str) -> Result<Vec<Entry>, EcosystemError> {
     let doc = Document::parse(text).map_err(|e| error(format!("parsing {}", path.display()), e))?;
     let root = doc.as_item();
-    let mut entries = Vec::new();
-    if let Some(item) = table(root, &["project"]).and_then(|project| project.get("dependencies")) {
-        entries.extend(toml_requirements(path, text, item, DependencyKind::Prod));
-    }
-    for (keys, kind) in [
-        (
-            &["project", "optional-dependencies"][..],
-            DependencyKind::Optional,
-        ),
-        (&["dependency-groups"][..], DependencyKind::Dev),
-    ] {
-        if let Some(groups) = table(root, keys) {
-            for (_, item) in groups.iter() {
-                entries.extend(toml_requirements(path, text, item, kind));
+    let mut project = Vec::new();
+    let mut project_names = BTreeMap::new();
+    let primary = table(root, &["project"]).and_then(|project| project.get("dependencies"));
+    let optional = table(root, &["project", "optional-dependencies"]);
+    for (item, kind) in primary
+        .into_iter()
+        .map(|item| (item, DependencyKind::Prod))
+        .chain(optional.into_iter().flat_map(|groups| {
+            groups
+                .iter()
+                .map(|(_, item)| (item, DependencyKind::Optional))
+        }))
+    {
+        project.extend(toml_requirements(path, text, item, kind));
+        if let Some(array) = item.as_array() {
+            for name in array.iter().filter_map(|value| {
+                let (name, _) = requirement(value.as_str()?)?;
+                normalized_name(name)
+            }) {
+                *project_names.entry(name).or_default() += 1;
             }
         }
     }
-    for (section, kind) in [
-        ("dependencies", DependencyKind::Prod),
-        ("dev-dependencies", DependencyKind::Dev),
-    ] {
-        if let Some(dependencies) = table(root, &["tool", "poetry", section]) {
-            entries.extend(poetry_dependencies(path, text, dependencies, kind));
+    if let Some(groups) = table(root, &["dependency-groups"]) {
+        for (_, item) in groups.iter() {
+            project.extend(toml_requirements(path, text, item, DependencyKind::Dev));
         }
+    }
+    let mut entries = shared_dependencies(
+        project,
+        project_names,
+        table(root, &["tool", "poetry", "dependencies"]),
+        path,
+        text,
+    );
+    if let Some(dependencies) = table(root, &["tool", "poetry", "dev-dependencies"]) {
+        entries.extend(poetry_dependencies(
+            path,
+            text,
+            dependencies,
+            DependencyKind::Dev,
+        ));
     }
     if let Some(groups) = table(root, &["tool", "poetry", "group"]) {
         for (_, group) in groups.iter() {
@@ -270,15 +351,21 @@ pub fn rewrite_manifest(
     updates: &[Update],
 ) -> Result<String, EcosystemError> {
     let mut output = text.to_owned();
-    let mut entries = entries(path, text)?;
-    entries.sort_unstable_by_key(|entry| entry.span.start);
-    for entry in entries.into_iter().rev() {
+    let mut replacements = Vec::new();
+    for entry in entries(path, text)? {
         if let Some(update) = updates
             .iter()
             .find(|update| update.dependency == entry.dependency)
         {
-            output.replace_range(entry.span, &update.next);
+            let values: Vec<_> = update.next.split(CONSTRAINT_SEPARATOR).collect();
+            if values.len() == entry.spans.len() {
+                replacements.extend(entry.spans.into_iter().zip(values));
+            }
         }
+    }
+    replacements.sort_unstable_by_key(|(span, _)| span.start);
+    for (span, value) in replacements.into_iter().rev() {
+        output.replace_range(span, value);
     }
     Ok(output)
 }

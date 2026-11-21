@@ -4,6 +4,8 @@ use pep440_rs::{Version, VersionSpecifier, VersionSpecifiers};
 use phaze_core::{Diff, Mode, Release};
 use semver::BuildMetadata;
 
+pub(crate) const CONSTRAINT_SEPARATOR: &str = " | ";
+
 #[derive(Clone, Copy)]
 pub(crate) enum Dialect {
     Pep,
@@ -107,45 +109,78 @@ impl<'a> Constraint<'a> {
         format!("{op}{}{value}{}", self.spacing, self.suffix)
     }
 
-    pub(crate) fn update(&self, releases: &[Release], mode: Mode) -> Option<(String, Diff)> {
-        let latest = releases
-            .iter()
-            .filter_map(|release| {
-                let version = decode(&release.version)?;
-                if version <= self.version || !self.rest.contains(&version) {
-                    return None;
-                }
-                if !matches!(mode, Mode::Newest | Mode::Latest)
-                    && !self.version.any_prerelease()
-                    && version.any_prerelease()
-                {
-                    return None;
-                }
-                let permitted = match mode {
-                    Mode::Default => self.matches(&version),
-                    Mode::Minor => same_version_line(&self.version, &version, 1),
-                    Mode::Patch => same_version_line(&self.version, &version, 2),
-                    Mode::Latest => release.latest,
-                    Mode::Major | Mode::Newest => true,
-                };
-                if !permitted {
-                    return None;
-                }
-                let next = self.bump(&version);
-                let includes_release = Constraint::parse(&next, Dialect::Poetry)?.matches(&version);
-                includes_release.then_some((version, next))
-            })
-            .max_by(|a, b| a.0.cmp(&b.0))?;
-        let (version, next) = latest;
-        let diff = if !same_version_line(&self.version, &version, 1) {
-            Diff::Major
-        } else if !same_version_line(&self.version, &version, 2) {
-            Diff::Minor
-        } else {
-            Diff::Patch
+    fn render(
+        &self,
+        original: &str,
+        version: &Version,
+        mode: Mode,
+        latest: bool,
+    ) -> Option<String> {
+        if version < &self.version || !self.rest.contains(version) {
+            return None;
+        }
+        if !matches!(mode, Mode::Newest | Mode::Latest)
+            && !self.version.any_prerelease()
+            && version.any_prerelease()
+        {
+            return None;
+        }
+        let permitted = match mode {
+            Mode::Default => self.matches(version),
+            Mode::Minor => same_version_line(&self.version, version, 1),
+            Mode::Patch => same_version_line(&self.version, version, 2),
+            Mode::Latest => latest,
+            Mode::Major | Mode::Newest => true,
         };
-        Some((next, diff))
+        if !permitted {
+            return None;
+        }
+        let next = if version == &self.version {
+            original.to_owned()
+        } else {
+            self.bump(version)
+        };
+        let includes_release = Constraint::parse(&next, Dialect::Poetry)?.matches(version);
+        includes_release.then_some(next)
     }
+}
+
+pub(crate) fn select_update(
+    current: &str,
+    releases: &[Release],
+    mode: Mode,
+) -> Option<(String, Diff)> {
+    let constraints = current
+        .split(CONSTRAINT_SEPARATOR)
+        .map(|part| Some((part, Constraint::parse(part, Dialect::Poetry)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let (version, next, baseline) = releases
+        .iter()
+        .filter_map(|release| {
+            let version = decode(&release.version)?;
+            let mut baseline = None;
+            let mut specs = Vec::new();
+            for (original, constraint) in &constraints {
+                let next = constraint.render(original, &version, mode, release.latest)?;
+                if &next != original {
+                    let anchor = &constraint.version;
+                    baseline =
+                        Some(baseline.map_or(anchor, |current| std::cmp::min(current, anchor)));
+                }
+                specs.push(next);
+            }
+            Some((version, specs.join(CONSTRAINT_SEPARATOR), baseline))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))?;
+    let baseline = baseline?;
+    let diff = if !same_version_line(baseline, &version, 1) {
+        Diff::Major
+    } else if !same_version_line(baseline, &version, 2) {
+        Diff::Minor
+    } else {
+        Diff::Patch
+    };
+    Some((next, diff))
 }
 
 fn same_prefix(left: &Version, right: &Version, width: usize) -> bool {

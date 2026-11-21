@@ -144,7 +144,8 @@ mode stays within the declared range. Other modes can move its leading
 constraint but must still satisfy any remaining comma-separated PEP 440
 constraints. Upper-bound-only, wildcard, unversioned, alternate-source,
 direct-reference, and hashed requirements are left alone. Pip includes and line
-continuations are not expanded. Writes replace only the version specifier,
+continuations are not expanded. A dependency declared in both PEP 621 and
+Poetry's main table must share an update target. Writes replace only the version specifier,
 retaining extras, environment markers, comments, and formatting.
 
 Metadata comes from PyPI's project JSON API at `https://pypi.org`. Set

@@ -19,7 +19,7 @@ use walkdir::WalkDir;
 
 use manifest::{is_manifest, normalized_name};
 pub use manifest::{parse_manifest, rewrite_manifest};
-use version::{Constraint, Dialect, encode};
+use version::{encode, select_update};
 
 fn error(
     context: impl Into<String>,
@@ -91,9 +91,8 @@ impl Ecosystem for Python {
     }
 
     fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
-        let constraint = Constraint::parse(&dependency.current, Dialect::Poetry)?;
-        let (next, diff) = constraint.update(releases, mode)?;
-        (next != dependency.current).then(|| Update {
+        let (next, diff) = select_update(&dependency.current, releases, mode)?;
+        Some(Update {
             dependency: dependency.clone(),
             next,
             diff,
