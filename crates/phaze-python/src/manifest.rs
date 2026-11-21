@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::LazyLock;
+use std::{fs, io};
 
 use phaze_core::{Dependency, DependencyKind, EcosystemError, Update};
 use regex::Regex;
@@ -38,6 +39,57 @@ pub(crate) fn is_manifest(path: &Path) -> bool {
         .is_some_and(|name| {
             name == "pyproject.toml" || (name.starts_with("requirements") && name.ends_with(".txt"))
         })
+}
+
+fn is_pyproject(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| name == "pyproject.toml")
+}
+
+pub(crate) enum Encoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl Encoding {
+    pub(crate) fn encode(self, text: String) -> Vec<u8> {
+        let bytes = match self {
+            Self::Utf8 => return text.into_bytes(),
+            Self::Utf16Le => u16::to_le_bytes,
+            Self::Utf16Be => u16::to_be_bytes,
+        };
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(bytes)
+            .collect()
+    }
+}
+
+pub(crate) fn read_text(
+    path: &Path,
+    manifest: &Path,
+) -> Result<(String, Encoding), EcosystemError> {
+    let context = || format!("reading {}", manifest.display());
+    let bytes = fs::read(path).map_err(|e| error(context(), e))?;
+    let (encoding, read_unit): (_, fn([u8; 2]) -> u16) = match bytes.as_slice() {
+        [0xff, 0xfe, ..] if !is_pyproject(manifest) => (Encoding::Utf16Le, u16::from_le_bytes),
+        [0xfe, 0xff, ..] if !is_pyproject(manifest) => (Encoding::Utf16Be, u16::from_be_bytes),
+        _ => {
+            return String::from_utf8(bytes)
+                .map(|text| (text, Encoding::Utf8))
+                .map_err(|e| error(context(), e));
+        }
+    };
+    let (units, remainder) = bytes[2..].as_chunks::<2>();
+    if !remainder.is_empty() {
+        let invalid = io::Error::new(io::ErrorKind::InvalidData, "truncated UTF-16 code unit");
+        return Err(error(context(), invalid));
+    }
+    let text = char::decode_utf16(units.iter().copied().map(read_unit))
+        .collect::<Result<String, _>>()
+        .map_err(|e| error(context(), e))?;
+    Ok((text, encoding))
 }
 
 struct Entry {
@@ -130,9 +182,10 @@ fn non_pypi_index(line: &str) -> bool {
 
 fn requirements(path: &Path, text: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
-    let mut offset = 0;
+    let content = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut offset = text.len() - content.len();
     let mut continuation = None::<String>;
-    for line in text.split_inclusive('\n') {
+    for line in content.split_inclusive('\n') {
         let line_text = line.trim_end_matches(['\r', '\n']);
         if !line_text.trim_start().starts_with('#')
             && let Some(fragment) = line_text.trim_end().strip_suffix('\\')
@@ -384,10 +437,7 @@ fn pyproject(path: &Path, text: &str) -> Result<Vec<Entry>, EcosystemError> {
 }
 
 fn entries(path: &Path, text: &str) -> Result<Vec<Entry>, EcosystemError> {
-    if path
-        .file_name()
-        .is_some_and(|name| name == "pyproject.toml")
-    {
+    if is_pyproject(path) {
         pyproject(path, text)
     } else {
         Ok(requirements(path, text))

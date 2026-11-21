@@ -17,7 +17,7 @@ use serde::Deserialize;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
 
-use manifest::{is_manifest, normalized_name};
+use manifest::{is_manifest, normalized_name, read_text};
 pub use manifest::{parse_manifest, rewrite_manifest};
 use version::{encode, select_update};
 
@@ -125,8 +125,7 @@ impl Ecosystem for Python {
                 && (candidate.file_type().is_file()
                     || (!recursive && candidate.file_type().is_symlink() && path.is_file()))
             {
-                let text = fs::read_to_string(path)
-                    .map_err(|e| error(format!("reading {}", path.display()), e))?;
+                let (text, _) = read_text(path, path)?;
                 dependencies.extend(parse_manifest(path, &text)?);
             }
         }
@@ -176,8 +175,7 @@ impl Ecosystem for Python {
     async fn apply(&self, manifest: &Path, updates: &[Update]) -> Result<(), EcosystemError> {
         let target = fs::canonicalize(manifest)
             .map_err(|e| error(format!("resolving {}", manifest.display()), e))?;
-        let text = fs::read_to_string(&target)
-            .map_err(|e| error(format!("reading {}", manifest.display()), e))?;
+        let (text, encoding) = read_text(&target, manifest)?;
         let output = rewrite_manifest(manifest, &text, updates)?;
         if output == text {
             return Ok(());
@@ -189,7 +187,7 @@ impl Ecosystem for Python {
             tempfile::NamedTempFile::new_in(target.parent().unwrap_or(Path::new(".")))
                 .map_err(|e| error("creating temporary Python manifest", e))?;
         temporary
-            .write_all(output.as_bytes())
+            .write_all(&encoding.encode(output))
             .and_then(|()| temporary.as_file().set_permissions(permissions))
             .and_then(|()| temporary.as_file().sync_all())
             .map_err(|e| error("writing temporary Python manifest", e))?;

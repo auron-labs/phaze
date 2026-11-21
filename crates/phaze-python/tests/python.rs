@@ -193,6 +193,74 @@ fn requirements_preserve_line_endings_and_leave_unsupported_lines() {
     );
 }
 
+#[test]
+fn requirements_bom_utf8_keeps_the_first_line_and_bom() {
+    let path = Path::new("requirements.txt");
+    let source = "\u{feff}demo==1.2\r\n# keep\r\n";
+    let mut dependencies = parse_manifest(path, source).expect("requirements");
+    assert_eq!(dependencies.len(), 1);
+    let update = Update {
+        dependency: dependencies.remove(0),
+        next: "==2.0".to_owned(),
+        diff: Diff::Major,
+    };
+    assert_eq!(
+        rewrite_manifest(path, source, &[update]).expect("rewrite"),
+        source.replace("1.2", "2.0"),
+    );
+    let alternate = "\u{feff}--index-url https://packages.example.com/simple\ndemo>=1.2";
+    assert!(
+        parse_manifest(path, alternate)
+            .expect("requirements")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn requirements_bom_utf16_round_trips_both_byte_orders() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let source = "demo==1.2\r\n# café 🐍\r\n";
+    let encode = |text: &str, little_endian: bool| {
+        let bytes = if little_endian {
+            u16::to_le_bytes
+        } else {
+            u16::to_be_bytes
+        };
+        std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(bytes)
+            .collect::<Vec<_>>()
+    };
+    for (file, little_endian) in [
+        ("requirements-le.txt", true),
+        ("requirements-be.txt", false),
+    ] {
+        fs::write(directory.path().join(file), encode(source, little_endian)).expect("manifest");
+    }
+    let adapter = Python::new("https://pypi.org").expect("Python");
+    let dependencies = adapter
+        .detect(directory.path(), false)
+        .await
+        .expect("discovery");
+    assert_eq!(dependencies.len(), 2);
+    for dependency in dependencies {
+        let path = dependency.manifest.clone();
+        let update = Update {
+            dependency,
+            next: "==2.0".to_owned(),
+            diff: Diff::Major,
+        };
+        adapter.apply(&path, &[update]).await.expect("write");
+        assert_eq!(
+            fs::read(&path).expect("manifest bytes"),
+            encode(
+                &source.replace("1.2", "2.0"),
+                path.ends_with("requirements-le.txt")
+            ),
+        );
+    }
+}
+
 #[tokio::test]
 async fn resolves_pep440_release_order_and_applies_mode_constraints() {
     let server = MockServer::start().await;
