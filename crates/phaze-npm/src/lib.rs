@@ -3,7 +3,9 @@
 use std::{env, fs, io::Write, path::Path, time::Duration};
 
 use async_trait::async_trait;
-use phaze_core::{Dependency, DependencyKind, Ecosystem, EcosystemError, Release, Spec, Update};
+use phaze_core::{
+    Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update, classify,
+};
 use reqwest::{Client, Url};
 use semver::Version;
 use serde_json::Value;
@@ -231,6 +233,39 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<Vec<Dependency>, Ecosys
 
 #[async_trait]
 impl Ecosystem for Npm {
+    fn id(&self) -> &'static str {
+        "npm"
+    }
+
+    fn install_command(
+        &self,
+        root: &Path,
+        _updates: &[Update],
+    ) -> Result<Option<std::process::Command>, EcosystemError> {
+        let manager = package_manager(root)?;
+        let mut command = if cfg!(windows) {
+            let mut command = std::process::Command::new("cmd");
+            command.args(["/C", manager, "install"]);
+            command
+        } else {
+            let mut command = std::process::Command::new(manager);
+            command.arg("install");
+            command
+        };
+        command.current_dir(root);
+        Ok(Some(command))
+    }
+    fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        let (_, current) = registry_spec(&dependency.name, &dependency.current)?;
+        let spec = Spec::parse(current)?;
+        let release = spec.select(releases, mode)?;
+        let next = updated_spec(&dependency.current, &spec.bump(&release.version));
+        (next != dependency.current).then(|| Update {
+            dependency: dependency.clone(),
+            next,
+            diff: classify(&spec.version, &release.version),
+        })
+    }
     async fn detect(
         &self,
         directory: &Path,
@@ -316,6 +351,37 @@ impl Ecosystem for Npm {
         let output = rewrite_manifest(&text, updates)?;
         atomic_write(manifest, output.as_bytes())
     }
+}
+
+fn package_manager(directory: &Path) -> Result<&'static str, EcosystemError> {
+    for (lockfile, manager) in [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+        ("package-lock.json", "npm"),
+        ("npm-shrinkwrap.json", "npm"),
+    ] {
+        if directory.join(lockfile).is_file() {
+            return Ok(manager);
+        }
+    }
+    if let Ok(text) = fs::read_to_string(directory.join("package.json")) {
+        let value: Value =
+            serde_json::from_str(&text).map_err(|e| error("detecting npm package manager", e))?;
+        if let Some(manager) = value
+            .get("packageManager")
+            .and_then(Value::as_str)
+            .and_then(|s| s.split('@').next())
+        {
+            for known in ["npm", "pnpm", "yarn", "bun"] {
+                if manager == known {
+                    return Ok(known);
+                }
+            }
+        }
+    }
+    Ok("npm")
 }
 
 fn atomic_write(manifest: &Path, output: &[u8]) -> Result<(), EcosystemError> {

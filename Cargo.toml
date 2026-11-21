@@ -12,6 +12,8 @@ repository = "https://github.com/auron-labs/phaze"
 [workspace.dependencies]
 phaze-core = { path = "crates/phaze-core" }
 phaze-npm = { path = "crates/phaze-npm" }
+phaze-cargo = { path = "crates/phaze-cargo" }
+toml_edit = "0.23"
 async-trait = "0.1"
 thiserror = "2"
 semver = { version = "1", features = ["serde"] }

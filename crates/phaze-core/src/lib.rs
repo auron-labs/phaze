@@ -14,6 +14,7 @@ pub enum DependencyKind {
     Dev,
     Peer,
     Optional,
+    Build,
 }
 
 /// A dependency as declared in its source manifest.
@@ -71,6 +72,7 @@ pub fn classify(current: &Version, next: &Version) -> Diff {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spec {
     prefix: String,
+    precision: usize,
     pub version: Version,
 }
 
@@ -83,9 +85,18 @@ impl Spec {
         if !["", "^", "~", ">=", ">", "<=", "<", "="].contains(&prefix.trim()) {
             return None;
         }
-        let version = Version::parse(&input[split..]).ok()?;
+        let raw = &input[split..];
+        let precision = raw.split(['-', '+']).next()?.split('.').count();
+        let normalized = match precision {
+            1 => format!("{raw}.0.0"),
+            2 => format!("{raw}.0"),
+            3 => raw.to_owned(),
+            _ => return None,
+        };
+        let version = Version::parse(&normalized).ok()?;
         Some(Self {
             prefix: prefix.to_owned(),
+            precision,
             version,
         })
     }
@@ -97,7 +108,13 @@ impl Spec {
         } else {
             &self.prefix
         };
-        format!("{prefix}{version}")
+        let value = match self.precision {
+            _ if !version.pre.is_empty() => version.to_string(),
+            1 => version.major.to_string(),
+            2 => format!("{}.{}", version.major, version.minor),
+            _ => version.to_string(),
+        };
+        format!("{prefix}{value}")
     }
 
     /// Select a newer release; stable tracks exclude prereleases except in newest mode.
@@ -158,6 +175,29 @@ pub struct EcosystemError {
 /// Implement this contract in a separate crate for each package ecosystem.
 #[async_trait]
 pub trait Ecosystem: Send + Sync {
+    /// Stable ecosystem name used for dispatch and machine-readable output.
+    fn id(&self) -> &'static str;
+    /// Roots needing independent lock refreshes; most ecosystems install once at the supplied root.
+    fn install_roots(&self, root: &Path, _updates: &[Update]) -> Vec<PathBuf> {
+        vec![root.to_owned()]
+    }
+    /// Build a minimal lock refresh command after writing updates.
+    fn install_command(
+        &self,
+        root: &Path,
+        updates: &[Update],
+    ) -> Result<Option<std::process::Command>, EcosystemError>;
+    /// Select an update using the ecosystem's requirement semantics.
+    fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        let spec = Spec::parse(&dependency.current)?;
+        let release = spec.select(releases, mode)?;
+        let next = spec.bump(&release.version);
+        (next != dependency.current).then(|| Update {
+            dependency: dependency.clone(),
+            next,
+            diff: classify(&spec.version, &release.version),
+        })
+    }
     /// Discover dependency declarations, optionally walking nested projects.
     async fn detect(
         &self,
@@ -173,6 +213,50 @@ pub trait Ecosystem: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_version_precision() {
+        for (input, version, expected) in [
+            ("1", Version::new(2, 5, 8), "2"),
+            ("0.4", Version::new(0, 5, 9), "0.5"),
+            ("1.0", Version::new(1, 4, 9), "1.4"),
+            ("^1.2", Version::new(2, 5, 9), "^2.5"),
+        ] {
+            assert_eq!(
+                Spec::parse(input).expect("partial fixture").bump(&version),
+                expected
+            );
+        }
+        assert!(Spec::parse("1.x").is_none());
+        assert!(Spec::parse("").is_none());
+    }
+
+    #[test]
+    fn partial_bumps_retain_selected_prereleases() {
+        let target = Version::parse("2.0.0-beta.1").expect("prerelease fixture");
+        for (input, expected) in [
+            ("1", "2.0.0-beta.1"),
+            ("0.4", "2.0.0-beta.1"),
+            ("^1.2", "^2.0.0-beta.1"),
+            (">1", ">=2.0.0-beta.1"),
+        ] {
+            let spec = Spec::parse(input).expect("partial fixture");
+            let releases = [Release {
+                version: target.clone(),
+                latest: true,
+            }];
+            for mode in [Mode::Newest, Mode::Latest] {
+                let selected = spec.select(&releases, mode).expect("selected prerelease");
+                let next = spec.bump(&selected.version);
+                assert_eq!(next, expected);
+                assert!(
+                    VersionReq::parse(&next)
+                        .expect("bumped requirement")
+                        .matches(&target)
+                );
+            }
+        }
+    }
 
     fn releases() -> Vec<Release> {
         ["0.9.0", "1.2.4", "1.9.0", "2.0.0", "3.0.0-beta.1"]

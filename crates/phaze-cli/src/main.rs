@@ -3,15 +3,17 @@ use std::{
     env, fs,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
 };
 
 use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use futures::{StreamExt, TryStreamExt, stream};
 use globset::{Glob, GlobMatcher};
-use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Spec, Update, classify};
-use phaze_npm::{Npm, registry_spec, updated_spec};
+use phaze_cargo::Cargo;
+use phaze_composer::Composer;
+use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Update};
+use phaze_npm::Npm;
 use regex::Regex;
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
@@ -69,6 +71,9 @@ struct Args {
     install: bool,
     #[arg(long)]
     fail_on_outdated: bool,
+    /// Restrict checks to named ecosystems (comma separated).
+    #[arg(long, value_delimiter = ',')]
+    ecosystem: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -118,7 +123,15 @@ async fn main() -> ExitCode {
 async fn run(args: Args) -> Result<bool> {
     let directory =
         fs::canonicalize(&args.cwd).with_context(|| format!("opening {}", args.cwd.display()))?;
-    let npm = Npm::for_project(&directory)?;
+    let ecosystems = ecosystems(&directory)?;
+    for requested in &args.ecosystem {
+        anyhow::ensure!(
+            ecosystems
+                .iter()
+                .any(|ecosystem| ecosystem.id() == requested),
+            "unknown ecosystem: {requested}"
+        );
+    }
     let include: Vec<_> = args
         .include
         .iter()
@@ -129,149 +142,130 @@ async fn run(args: Args) -> Result<bool> {
         .iter()
         .map(|s| Filter::parse(s))
         .collect::<Result<_>>()?;
-    let dependencies = npm.detect(&directory, args.recursive).await?;
-    let dependencies: Vec<_> = dependencies
-        .into_iter()
-        .filter(|dep| {
-            (include.is_empty() || include.iter().any(|f| f.matches(&dep.name)))
-                && !exclude.iter().any(|f| f.matches(&dep.name))
-                && ((!args.prod && !args.dev)
-                    || (args.prod
-                        && matches!(dep.kind, DependencyKind::Prod | DependencyKind::Optional))
-                    || (args.dev && dep.kind == DependencyKind::Dev))
-        })
-        .collect();
-    let checked = dependencies.len();
-    let mut updates: Vec<Update> = stream::iter(dependencies)
-        .map(|dependency| {
-            let npm = &npm;
-            async move {
-                let releases = npm.resolve(&dependency).await?;
-                let Some((_, current)) = registry_spec(&dependency.name, &dependency.current)
-                else {
-                    return Ok::<_, anyhow::Error>(None);
-                };
-                let Some(spec) = Spec::parse(current) else {
-                    return Ok(None);
-                };
-                Ok(spec
-                    .select(&releases, args.mode.into())
-                    .map(|release| Update {
-                        next: updated_spec(&dependency.current, &spec.bump(&release.version)),
-                        diff: classify(&spec.version, &release.version),
-                        dependency,
-                    }))
-            }
-        })
-        .buffer_unordered(16)
-        .try_filter_map(|update| async { Ok(update) })
-        .try_collect()
-        .await?;
-    updates.sort_by(|a, b| {
-        (&a.dependency.manifest, &a.dependency.name)
-            .cmp(&(&b.dependency.manifest, &b.dependency.name))
-    });
-    let mut manifests: BTreeMap<&Path, Vec<Update>> = BTreeMap::new();
-    for update in &updates {
-        manifests
-            .entry(&update.dependency.manifest)
-            .or_default()
-            .push(update.clone());
-    }
-    if args.write {
-        for (manifest, updates) in &manifests {
-            npm.apply(manifest, updates).await?;
+    let mut checked = 0;
+    let mut all_updates = Vec::new();
+    for ecosystem in ecosystems.iter().filter(|ecosystem| {
+        args.ecosystem.is_empty() || args.ecosystem.iter().any(|id| id == ecosystem.id())
+    }) {
+        let dependencies = ecosystem.detect(&directory, args.recursive).await?;
+        let detected = !dependencies.is_empty();
+        let dependencies: Vec<_> = dependencies
+            .into_iter()
+            .filter(|dep| {
+                (include.is_empty() || include.iter().any(|f| f.matches(&dep.name)))
+                    && !exclude.iter().any(|f| f.matches(&dep.name))
+                    && ((!args.prod && !args.dev)
+                        || (args.prod
+                            && matches!(dep.kind, DependencyKind::Prod | DependencyKind::Optional))
+                        || (args.dev && dep.kind == DependencyKind::Dev))
+            })
+            .collect();
+        checked += dependencies.len();
+        let mut updates: Vec<Update> = stream::iter(dependencies)
+            .map(|dependency| {
+                let ecosystem = &ecosystem;
+                async move {
+                    let releases = ecosystem.resolve(&dependency).await?;
+                    Ok::<_, anyhow::Error>(ecosystem.update(
+                        &dependency,
+                        &releases,
+                        args.mode.into(),
+                    ))
+                }
+            })
+            .buffer_unordered(16)
+            .try_filter_map(|update| async { Ok(update) })
+            .try_collect()
+            .await?;
+        updates.sort_by(|a, b| {
+            (&a.dependency.manifest, &a.dependency.name)
+                .cmp(&(&b.dependency.manifest, &b.dependency.name))
+        });
+        let mut manifests: BTreeMap<&Path, Vec<Update>> = BTreeMap::new();
+        for update in &updates {
+            manifests
+                .entry(&update.dependency.manifest)
+                .or_default()
+                .push(update.clone());
         }
-    }
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&updates)?);
-    } else {
-        let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
-        for (manifest, updates) in &manifests {
-            println!(
-                "\n{}",
-                manifest
-                    .strip_prefix(&directory)
-                    .unwrap_or(manifest)
-                    .display()
-            );
-            for update in updates {
-                let next = if color {
-                    let code = match update.diff {
-                        Diff::Major => 31,
-                        Diff::Minor => 33,
-                        Diff::Patch => 32,
-                        Diff::None => 0,
-                    };
-                    format!("\x1b[{code}m{}\x1b[0m", update.next)
-                } else {
-                    update.next.clone()
-                };
+        if args.write {
+            for (manifest, updates) in &manifests {
+                ecosystem.apply(manifest, updates).await?;
+            }
+        }
+        if !args.json {
+            let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
+            for (manifest, updates) in &manifests {
                 println!(
-                    "  {:<30} {:>20}  →  {}",
-                    update.dependency.name, update.dependency.current, next
+                    "\n[{}] {}",
+                    ecosystem.id(),
+                    manifest
+                        .strip_prefix(&directory)
+                        .unwrap_or(manifest)
+                        .display()
                 );
-            }
-        }
-        println!(
-            "\n{} update(s) {} across {} manifest(s); {checked} dependencies checked.",
-            updates.len(),
-            if args.write { "written" } else { "available" },
-            manifests.len()
-        );
-        if !args.write && !updates.is_empty() {
-            println!("Run again with -w to write updates.");
-        }
-    }
-    if args.install {
-        let manager = package_manager(&directory)?;
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("cmd");
-            command.args(["/C", manager, "install"]);
-            command
-        } else {
-            let mut command = Command::new(manager);
-            command.arg("install");
-            command
-        };
-        command.current_dir(&directory);
-        if args.json {
-            command.stdout(std::process::Stdio::from(io::stderr()));
-        }
-        let status = command
-            .status()
-            .with_context(|| format!("running {manager} install"))?;
-        anyhow::ensure!(status.success(), "{manager} install failed: {status}");
-    }
-    Ok(args.fail_on_outdated && !updates.is_empty())
-}
-
-fn package_manager(directory: &Path) -> Result<&'static str> {
-    for (lockfile, manager) in [
-        ("pnpm-lock.yaml", "pnpm"),
-        ("yarn.lock", "yarn"),
-        ("bun.lock", "bun"),
-        ("bun.lockb", "bun"),
-        ("package-lock.json", "npm"),
-        ("npm-shrinkwrap.json", "npm"),
-    ] {
-        if directory.join(lockfile).is_file() {
-            return Ok(manager);
-        }
-    }
-    if let Ok(text) = fs::read_to_string(directory.join("package.json")) {
-        let value: serde_json::Value = serde_json::from_str(&text)?;
-        if let Some(manager) = value
-            .get("packageManager")
-            .and_then(serde_json::Value::as_str)
-            .and_then(|s| s.split('@').next())
-        {
-            for known in ["npm", "pnpm", "yarn", "bun"] {
-                if manager == known {
-                    return Ok(known);
+                for update in updates {
+                    let next = if color {
+                        let code = match update.diff {
+                            Diff::Major => 31,
+                            Diff::Minor => 33,
+                            Diff::Patch => 32,
+                            Diff::None => 0,
+                        };
+                        format!("\x1b[{code}m{}\x1b[0m", update.next)
+                    } else {
+                        update.next.clone()
+                    };
+                    println!(
+                        "  {:<30} {:>20}  →  {}",
+                        update.dependency.name, update.dependency.current, next
+                    );
                 }
             }
         }
+        if args.install && detected {
+            for root in ecosystem.install_roots(&directory, &updates) {
+                let Some(mut command) = ecosystem.install_command(&root, &updates)? else {
+                    continue;
+                };
+                if args.json {
+                    command.stdout(std::process::Stdio::from(io::stderr()));
+                }
+                let status = command
+                    .status()
+                    .with_context(|| format!("running {} lock refresh", ecosystem.id()))?;
+                anyhow::ensure!(
+                    status.success(),
+                    "{} lock refresh failed: {status}",
+                    ecosystem.id()
+                );
+            }
+        }
+        for update in updates {
+            let mut value = serde_json::to_value(update)?;
+            value["ecosystem"] = ecosystem.id().into();
+            all_updates.push(value);
+        }
     }
-    Ok("npm")
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&all_updates)?);
+    } else {
+        println!(
+            "\n{} update(s) {}; {checked} dependencies checked.",
+            all_updates.len(),
+            if args.write { "written" } else { "available" }
+        );
+        if !args.write && !all_updates.is_empty() {
+            println!("Run again with -w to write updates.");
+        }
+    }
+    Ok(args.fail_on_outdated && !all_updates.is_empty())
+}
+
+fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {
+    Ok(vec![
+        Box::new(Npm::for_project(directory)?),
+        Box::new(Cargo::from_env()?),
+        Box::new(Composer::from_env()?),
+    ])
 }
