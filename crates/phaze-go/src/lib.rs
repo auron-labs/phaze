@@ -15,7 +15,7 @@ use phaze_core::{
     Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, classify,
 };
 use regex::Regex;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, StatusCode, Url};
 use semver::Version;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
@@ -48,6 +48,8 @@ enum Source {
     /// An HTTP(S) proxy; `any_error` is set when it is followed by `|` instead of `,`.
     Proxy {
         url: String,
+        /// The URL without credentials, for diagnostics.
+        label: String,
         any_error: bool,
     },
     Direct,
@@ -70,8 +72,10 @@ fn sources(value: &str) -> Vec<Source> {
             "direct" => sources.push(Source::Direct),
             "off" => sources.push(Source::Off),
             url if url.starts_with("https://") || url.starts_with("http://") => {
+                let url = url.trim_end_matches('/');
                 sources.push(Source::Proxy {
-                    url: url.trim_end_matches('/').to_owned(),
+                    url: url.to_owned(),
+                    label: redact(url),
                     any_error: separator == b'|',
                 });
             }
@@ -86,11 +90,25 @@ fn sources(value: &str) -> Vec<Source> {
     if sources.is_empty() {
         sources.push(Source::Proxy {
             url: DEFAULT_PROXY.into(),
+            label: DEFAULT_PROXY.into(),
             any_error: false,
         });
         sources.push(Source::Direct);
     }
     sources
+}
+
+fn redact(url: &str) -> String {
+    match Url::parse(url) {
+        Ok(mut parsed) => {
+            if parsed.password().is_some() || !parsed.username().is_empty() {
+                let _ = parsed.set_password(None);
+                let _ = parsed.set_username("");
+            }
+            parsed.as_str().trim_end_matches('/').to_owned()
+        }
+        Err(_) => "<invalid proxy URL>".into(),
+    }
 }
 
 fn patterns(value: &str) -> Vec<(usize, GlobMatcher)> {
@@ -171,8 +189,12 @@ impl Go {
     async fn fetch(&self, module: &str, path: &str) -> Result<String, EcosystemError> {
         let mut missing = None;
         for source in &self.sources {
-            let (url, any_error) = match source {
-                Source::Proxy { url, any_error } => (url, *any_error),
+            let (url, label, any_error) = match source {
+                Source::Proxy {
+                    url,
+                    label,
+                    any_error,
+                } => (url, label, *any_error),
                 Source::Direct => {
                     return Err(message(
                         format!("fetching {module}"),
@@ -202,7 +224,7 @@ impl Go {
                     return response
                         .text()
                         .await
-                        .map_err(|e| error(format!("reading {module} metadata"), e));
+                        .map_err(|e| error(format!("reading {module} metadata"), e.without_url()));
                 }
                 Ok(response)
                     if any_error
@@ -211,16 +233,23 @@ impl Go {
                             StatusCode::NOT_FOUND | StatusCode::GONE
                         ) =>
                 {
-                    missing = Some(format!("{url} returned {}; ", response.status()));
+                    missing = Some(format!("{label} returned {}; ", response.status()));
                 }
                 Ok(response) => {
                     return Err(message(
                         format!("fetching {module}"),
-                        format!("{url} returned {}", response.status()),
+                        format!("{label} returned {}", response.status()),
                     ));
                 }
-                Err(e) if any_error => missing = Some(format!("{url}: {e}; ")),
-                Err(e) => return Err(error(format!("fetching {module}"), e)),
+                Err(e) if any_error => {
+                    missing = Some(format!("{label}: {}; ", e.without_url()));
+                }
+                Err(e) => {
+                    return Err(error(
+                        format!("fetching {module} from {label}"),
+                        e.without_url(),
+                    ));
+                }
             }
         }
         Err(message(

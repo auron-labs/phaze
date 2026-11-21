@@ -258,4 +258,18 @@ async fn proxy_resolution_detection_and_write() {
         message.contains("unsupported GOPROXY entry (file)"),
         "{message}"
     );
+    let secret = server.uri().replace("http://", "http://user:hunter2@");
+    for proxy in [
+        secret.clone(),
+        format!("http://user:hunter2@127.0.0.1:1|{secret}"),
+        "http://user:hunter2@127.0.0.1:1".to_owned(),
+    ] {
+        let credentialed = Go::new(&proxy, "").expect("client");
+        let message = credentialed
+            .resolve(&missing)
+            .await
+            .expect_err("missing")
+            .to_string();
+        assert!(!message.contains("hunter2"), "{message}");
+    }
 }
