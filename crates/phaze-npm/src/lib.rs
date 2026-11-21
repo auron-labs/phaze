@@ -4,7 +4,7 @@ use std::{env, fs, io::Write, path::Path, time::Duration};
 
 use async_trait::async_trait;
 use phaze_core::{Dependency, DependencyKind, Ecosystem, EcosystemError, Release, Spec, Update};
-use reqwest::Client;
+use reqwest::{Client, Url};
 use semver::Version;
 use serde_json::Value;
 use tokio::sync::Semaphore;
@@ -51,24 +51,138 @@ impl Npm {
 
     /// Resolve registry configuration: environment, project .npmrc, home .npmrc, default.
     pub fn for_project(directory: &Path) -> Result<Self, EcosystemError> {
-        let registry = env::var("npm_config_registry")
-            .ok()
-            .or_else(|| read_registry(&directory.join(".npmrc")))
-            .or_else(|| {
-                env::var_os("HOME")
-                    .or_else(|| env::var_os("USERPROFILE"))
-                    .and_then(|home| read_registry(&Path::new(&home).join(".npmrc")))
-            })
-            .unwrap_or_else(|| "https://registry.npmjs.org".to_owned());
+        let environment = env::var("npm_config_registry").ok();
+        let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
+        let registry = project_registry(
+            environment.as_deref(),
+            directory,
+            home.as_deref().map(Path::new),
+        );
         Self::new(&registry)
     }
 }
 
+fn project_registry(environment: Option<&str>, directory: &Path, home: Option<&Path>) -> String {
+    environment
+        .and_then(|value| normalize_registry(value, |key| env::var(key).ok()))
+        .or_else(|| read_registry(&directory.join(".npmrc")))
+        .or_else(|| home.and_then(|home| read_registry(&home.join(".npmrc"))))
+        .unwrap_or_else(|| "https://registry.npmjs.org".to_owned())
+}
+
+fn normalize_registry(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+        })
+        .unwrap_or(value);
+    let mut expanded = String::new();
+    let mut remaining = value;
+    while let Some((before, after)) = remaining.split_once("${") {
+        expanded.push_str(before);
+        let (key, rest) = after.split_once('}')?;
+        expanded.push_str(&lookup(key)?);
+        remaining = rest;
+    }
+    expanded.push_str(remaining);
+    let url = Url::parse(&expanded).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host_str().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
 fn read_registry(path: &Path) -> Option<String> {
     fs::read_to_string(path).ok()?.lines().find_map(|line| {
-        let (key, value) = line.trim().split_once('=')?;
-        (key.trim() == "registry" && !value.trim().is_empty()).then(|| value.trim().to_owned())
+        let line = line.trim();
+        if line.starts_with([';', '#']) {
+            return None;
+        }
+        let (key, value) = line.split_once('=')?;
+        if key.trim() != "registry" {
+            return None;
+        }
+        normalize_registry(value, |key| env::var(key).ok())
     })
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn normalize_quotes_variables_and_urls() {
+        for (value, expected) in [
+            (
+                " \"https://registry.example/npm/\" ",
+                "https://registry.example/npm",
+            ),
+            ("'http://localhost:1234/'", "http://localhost:1234"),
+            ("https://${HOST}/${BASE}/", "https://registry.example/npm"),
+        ] {
+            let actual = normalize_registry(value, |key| match key {
+                "HOST" => Some("registry.example".into()),
+                "BASE" => Some("npm".into()),
+                _ => None,
+            });
+            assert_eq!(actual.as_deref(), Some(expected), "{value}");
+        }
+        for value in [
+            "",
+            "garbage",
+            "ftp://registry.example",
+            "https://",
+            "https://${MISSING}/",
+            "https://${BROKEN/",
+            "https://registry.example/?q=1",
+            "https://registry.example/#fragment",
+        ] {
+            assert!(normalize_registry(value, |_| None).is_none(), "{value}");
+        }
+    }
+
+    #[test]
+    fn comments_and_invalid_sources_fall_through() {
+        let project = tempfile::tempdir().expect("project fixture");
+        let home = tempfile::tempdir().expect("home fixture");
+        let npmrc = project.path().join(".npmrc");
+        fs::write(&npmrc, " ;registry=https://ignored.example\n # registry=https://ignored.example\nregistry=bad\n").expect("project npmrc");
+        fs::write(
+            home.path().join(".npmrc"),
+            "registry='https://home.example/npm/'\n",
+        )
+        .expect("home npmrc");
+        assert_eq!(
+            project_registry(Some("invalid"), project.path(), Some(home.path())),
+            "https://home.example/npm"
+        );
+        assert_eq!(
+            project_registry(Some("invalid"), project.path(), None),
+            "https://registry.npmjs.org"
+        );
+        fs::write(&npmrc, "registry = \"https://project.example/base/\"\n").expect("project npmrc");
+        assert_eq!(
+            project_registry(None, project.path(), Some(home.path())),
+            "https://project.example/base"
+        );
+        assert_eq!(
+            project_registry(
+                Some("https://env.example/"),
+                project.path(),
+                Some(home.path())
+            ),
+            "https://env.example"
+        );
+    }
 }
 
 /// Split a simple npm alias into registry name and supported version range.

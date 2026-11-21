@@ -51,7 +51,9 @@ Writing changes only version string tokens, preserving
 key order, whitespace, indentation, and trailing newlines (including their absence).
 
 Registry precedence: `npm_config_registry`, project `.npmrc` `registry=`, home
-`.npmrc` `registry=`, then `https://registry.npmjs.org`. Requests use npm's abbreviated
+`.npmrc` `registry=`, then `https://registry.npmjs.org`. Registry values support surrounding
+quotes and `${VAR}` expansion; comment lines are ignored and invalid HTTP(S) URLs
+fall through to the next source. Requests use npm's abbreviated
 metadata with a limit of 16 concurrent requests and a 30-second timeout. Registry
 authentication and scoped registry configuration are not implemented yet.
 
