@@ -7,7 +7,7 @@ use phaze_core::{
 };
 use regex::Regex;
 use reqwest::Client;
-use semver::Version;
+use semver::{BuildMetadata, Prerelease, Version};
 use serde_json::Value;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
@@ -67,7 +67,11 @@ impl Constraint {
 
     /// Retain range precision and optional v; pins include the full selected version.
     pub fn bump(&self, version: &Version) -> String {
-        let precision = if matches!(self.operator.as_str(), "^" | "~" | ">=") {
+        let post_release = version.build.as_str().strip_prefix("composer-patch.");
+        let precision = if version.pre.is_empty()
+            && post_release.is_none()
+            && matches!(self.operator.as_str(), "^" | "~" | ">=")
+        {
             self.precision
         } else {
             3
@@ -77,7 +81,9 @@ impl Constraint {
             2 => format!("{}.{}", version.major, version.minor),
             _ => format!("{}.{}.{}", version.major, version.minor, version.patch),
         };
-        let suffix = if version.pre.is_empty() {
+        let suffix = if let Some(number) = post_release {
+            format!("-patch{number}")
+        } else if version.pre.is_empty() {
             String::new()
         } else {
             format!("-{}", version.pre)
@@ -145,27 +151,41 @@ fn parse_version(input: &str) -> Option<Version> {
         return None;
     }
     let pattern =
-        Regex::new(r"(?i)^(\d+\.\d+\.\d+)[-_.]?(alpha|beta|rc|patch|pl|p)[.-]?(\d*)$").ok()?;
+        Regex::new(r"(?i)^(\d+(?:\.\d+){0,2})(?:[-_.]?(alpha|a|beta|b|rc|patch|pl|p)[.-]?(\d*))?$")
+            .ok()?;
     let Some(captures) = pattern.captures(input) else {
         return Version::parse(input).ok();
     };
-    let label = match captures.get(2)?.as_str().to_ascii_lowercase().as_str() {
-        "alpha" => "alpha",
-        "beta" => "beta",
+    let mut components = captures.get(1)?.as_str().split('.').map(str::parse::<u64>);
+    let mut version = Version::new(
+        components.next()?.ok()?,
+        components.next().transpose().ok()?.unwrap_or(0),
+        components.next().transpose().ok()?.unwrap_or(0),
+    );
+    let Some(suffix) = captures.get(2) else {
+        return Some(version);
+    };
+    let label = match suffix.as_str().to_ascii_lowercase().as_str() {
+        "alpha" | "a" => "alpha",
+        "beta" | "b" => "beta",
         "rc" => "rc",
         _ => "patch",
     };
-    let count = captures.get(3)?.as_str();
-    Version::parse(&format!(
-        "{}-{label}{}",
-        &captures[1],
-        if count.is_empty() {
-            String::new()
+    let raw_count = captures.get(3)?.as_str();
+    let count = raw_count.trim_start_matches('0');
+    let count = if count.is_empty() { "0" } else { count };
+    if label == "patch" {
+        // Version's total ordering places build metadata above the same stable base.
+        version.build = BuildMetadata::new(&format!("composer-patch.{count}")).ok()?;
+    } else {
+        let suffix = if raw_count.is_empty() {
+            label.to_owned()
         } else {
-            format!(".{count}")
-        }
-    ))
-    .ok()
+            format!("{label}.{count}")
+        };
+        version.pre = Prerelease::new(&suffix).ok()?;
+    }
+    Some(version)
 }
 
 /// Expand composer/metadata-minifier entries in their original order.
@@ -668,13 +688,119 @@ mod tests {
             ("1.2.3-alpha1", "1.2.3-alpha.1"),
             ("1.2.3-beta2", "1.2.3-beta.2"),
             ("1.2.3-RC1", "1.2.3-rc.1"),
-            ("1.2.3-p", "1.2.3-patch"),
-            ("1.2.3-p2", "1.2.3-patch.2"),
+            ("1.2.3-p", "1.2.3+composer-patch.0"),
+            ("1.2.3-p2", "1.2.3+composer-patch.2"),
         ] {
             assert_eq!(parse_version(input).expect("version").to_string(), expected);
         }
         for input in ["dev-main", "1.2.x-dev", "1.2.3.4", "garbage"] {
             assert!(parse_version(input).is_none());
+        }
+    }
+
+    #[test]
+    fn post_releases_rank_above_stable_and_never_downgrade() {
+        let base = parse_version("1.2.3").expect("stable version");
+        let patched = parse_version("1.2.3-p1").expect("patch version");
+        assert!(patched > base);
+        assert!(patched.pre.is_empty());
+        for input in ["1.2.3-p1", "1.2.3-patch1", "1.2.3-pl1"] {
+            assert_eq!(parse_version(input).expect("patch alias"), patched);
+        }
+        let later = parse_version("1.2.3-p10").expect("later patch");
+        let earlier = parse_version("1.2.3-p2").expect("earlier patch");
+        assert!(later > earlier);
+        let releases = [
+            Release {
+                version: base.clone(),
+                latest: false,
+            },
+            Release {
+                version: patched.clone(),
+                latest: true,
+            },
+        ];
+        let constraint = Constraint::parse("^1.2.3").expect("stable constraint");
+        for mode in [Mode::Default, Mode::Major, Mode::Latest] {
+            let selected = constraint
+                .select(&releases, mode)
+                .expect("stable patch update");
+            assert_eq!(selected.version, patched);
+            assert_eq!(constraint.bump(&selected.version), "^1.2.3-patch1");
+        }
+        let current = Constraint::parse("1.2.3-p1").expect("patched constraint");
+        assert!(current.select(&releases[..1], Mode::Major).is_none());
+        let partial = Constraint::parse("^1.2").expect("partial constraint");
+        let bumped = partial.bump(&patched);
+        assert_eq!(bumped, "^1.2.3-patch1");
+        assert_eq!(
+            Constraint::parse(&bumped)
+                .expect("round trip patch")
+                .version,
+            patched
+        );
+    }
+
+    #[test]
+    fn stability_aliases_use_numeric_ordering() {
+        for (input, expected) in [
+            ("1.2.3-b10", "1.2.3-beta.10"),
+            ("1.2.3-a2", "1.2.3-alpha.2"),
+            ("1.2.3-rc1", "1.2.3-rc.1"),
+            ("1.2.3-beta.2", "1.2.3-beta.2"),
+            ("1.2.3-BETA02", "1.2.3-beta.2"),
+        ] {
+            assert_eq!(
+                parse_version(input).expect("stability version").to_string(),
+                expected
+            );
+        }
+        let beta2 = parse_version("1.2.3-b2").expect("beta2");
+        let beta10 = parse_version("1.2.3-b10").expect("beta10");
+        assert!(beta10 > beta2);
+        let releases = [
+            Release {
+                version: beta2,
+                latest: false,
+            },
+            Release {
+                version: beta10.clone(),
+                latest: false,
+            },
+        ];
+        let constraint = Constraint::parse("^1.2.3-b2").expect("beta constraint");
+        assert_eq!(
+            constraint
+                .select(&releases, Mode::Newest)
+                .expect("newer beta")
+                .version,
+            beta10
+        );
+        let bumped = Constraint::parse("^1.2")
+            .expect("partial constraint")
+            .bump(&beta10);
+        assert_eq!(bumped, "^1.2.3-beta.10");
+        assert_eq!(
+            Constraint::parse(&bumped).expect("round trip beta").version,
+            beta10
+        );
+    }
+
+    #[test]
+    fn partial_release_tags_are_padded() {
+        for (input, expected) in [
+            ("v1.2", "1.2.0"),
+            ("1", "1.0.0"),
+            ("V2", "2.0.0"),
+            ("1.2-b10", "1.2.0-beta.10"),
+        ] {
+            assert_eq!(
+                parse_version(input).expect("partial tag").to_string(),
+                expected
+            );
+        }
+        for input in ["", "v", "1.x", "1.2.3.4", "dev-main", "1.2-dev"] {
+            assert!(parse_version(input).is_none(), "{input}");
         }
     }
 

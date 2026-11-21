@@ -5,6 +5,63 @@ use std::fs;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 #[tokio::test]
+async fn resolves_composer_patch_stability_and_partial_tags() {
+    let server = MockServer::start().await;
+    Mock::given(path("/p2/acme/pkg.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "minified":"composer/2.0", "packages":{"acme/pkg":[
+                {"version":"1.2.3"}, {"version":"1.2.3-p1"}, {"version":"1.2.3-pl10"},
+                {"version":"2.0.0-b2"}, {"version":"2.0.0-b10"}, {"version":"v3.4"}, {"version":"4"}
+            ]}
+        })))
+        .mount(&server)
+        .await;
+    let composer = Composer::new(&server.uri()).expect("client");
+    let dependency = Dependency {
+        name: "acme/pkg".into(),
+        current: "^1.2.3".into(),
+        kind: DependencyKind::Prod,
+        manifest: "composer.json".into(),
+    };
+    let releases = composer
+        .resolve(&dependency)
+        .await
+        .expect("resolve versions");
+    assert_eq!(releases.len(), 7);
+    assert_eq!(
+        composer
+            .update(&dependency, &releases, Mode::Default)
+            .expect("stable patch update")
+            .next,
+        "^1.2.3-patch10"
+    );
+    assert_eq!(
+        composer
+            .update(&dependency, &releases, Mode::Latest)
+            .expect("latest padded tag")
+            .next,
+        "^4.0.0"
+    );
+    assert!(
+        releases
+            .iter()
+            .any(|release| release.version.to_string() == "3.4.0")
+    );
+    let betas: Vec<_> = releases
+        .iter()
+        .filter(|release| !release.version.pre.is_empty())
+        .cloned()
+        .collect();
+    assert_eq!(
+        composer
+            .update(&dependency, &betas, Mode::Newest)
+            .expect("newest beta")
+            .next,
+        "^2.0.0-beta.10"
+    );
+}
+
+#[tokio::test]
 async fn discovery_resolution_and_token_rewrite() {
     let server = MockServer::start().await;
     Mock::given(path("/p2/acme/pkg.json")).respond_with(ResponseTemplate::new(200).set_body_json(json!({
