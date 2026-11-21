@@ -2,7 +2,7 @@
 
 A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
 Check a project's dependencies, review newer versions, then write the updates.
-Supports npm `package.json`, Rust `Cargo.toml`, PHP Composer `composer.json`,
+Supports npm `package.json`, Rust `Cargo.toml`, PHP Composer `composer.json`, Go `go.mod`,
 and Python `pyproject.toml` and `requirements*.txt`, including mixed repositories.
 No ecosystem runtime is needed to check or write manifests.
 
@@ -30,8 +30,7 @@ phaze major -rw --install    # recursive updates, then package-manager install
 phaze --cwd ./frontend --dev
 phaze --prod --include 'react*,@types/*' --exclude '/^react-native/'
 phaze --json --fail-on-outdated
-phaze major --ecosystem cargo # restrict to Cargo (npm is also supported)
-phaze major --ecosystem python
+phaze major --ecosystem cargo # restrict to Cargo (also npm, composer, go, python)
 ```
 
 For npm, the default mode keeps the declared range, except `0.x` dependencies may move to newer
@@ -133,6 +132,34 @@ once in each changed manifest's directory, with only that manifest's changed
 package names. No Composer command is run when no packages changed. Formatting,
 permissions, and manifest symlinks are preserved when writing.
 
+## Go
+
+Go support reads direct `require` directives in `go.mod`, in both single-line and block form.
+All Go requirements are production dependencies, so `--dev` selects none. Requirements marked
+`// indirect`, modules named on the left of a `replace` directive (for all versions or the
+required one), and non-canonical versions are skipped. Recursive discovery ignores `vendor`,
+`testdata`, `node_modules`, and hidden or `_`-prefixed directories, and treats each nested
+`go.mod` as its own module. `go.work` workspaces are not read.
+
+Go requirements are minimum versions and a major version above v1 is part of the module path
+(`/v2`, `gopkg.in/x.v2`), so updates never change a module path or rewrite imports. Default and
+`minor` stay within the current major (like `go get -u`), `patch` within the current minor
+(like `go get -u=patch`), and `major`/`latest` pick the highest stable version the module path
+offers. Stable and pseudo-version requirements exclude prereleases except in `newest` or when
+`latest` has only a prerelease; prerelease requirements may move to newer prereleases.
+Pseudo-versions move to tagged releases. `+incompatible` requirements only move to other
+`+incompatible` versions and vice versa. Versions listed in `exclude` directives and versions
+retracted in the newest release's `go.mod` are skipped. Writing changes only the version token.
+
+Metadata comes from the module proxy protocol (`/@v/list` and `/@v/<version>.mod`), with 16
+concurrent requests and a 30-second timeout. `PHAZE_GOPROXY` or `GOPROXY` selects proxies,
+defaulting to `https://proxy.golang.org`; `,` falls through on 404/410 and `|` on any error.
+`direct` and `off` stop the lookup with an error, since phaze does not query version control.
+Modules matching `GONOPROXY` (or `GOPRIVATE` when unset) are skipped rather than sent to a proxy.
+Settings written with `go env -w` are not read. `--install` runs `go mod tidy` in each changed
+module's directory, which refreshes `go.sum` and may also raise the `go` directive, add or
+remove indirect requirements, and download a newer toolchain when a dependency requires one.
+
 ## Python
 
 Python support reads PEP 621 project and optional dependencies, PEP 735
@@ -168,6 +195,7 @@ refresh Python lockfiles.
 - `phaze-npm`: discovery, registry configuration/HTTP, package.json parsing and writing.
 - `phaze-cargo`: TOML manifests, Cargo range semantics, and crates.io sparse metadata.
 - `phaze-composer`: Composer constraints, Packagist metadata, composer.json discovery and writing.
+- `phaze-go`: go.mod parsing and writing, Go version rules, and module proxy metadata.
 - `phaze-python`: Python manifest discovery and writing, PEP 440 constraints, PyPI metadata.
 - `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
 

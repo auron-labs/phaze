@@ -13,6 +13,7 @@ repository = "https://github.com/auron-labs/phaze"
 phaze-core = { path = "crates/phaze-core" }
 phaze-npm = { path = "crates/phaze-npm" }
 phaze-cargo = { path = "crates/phaze-cargo" }
+phaze-go = { path = "crates/phaze-go" }
 toml_edit = "0.23"
 async-trait = "0.1"
 thiserror = "2"
