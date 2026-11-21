@@ -61,7 +61,10 @@ metadata with a limit of 16 concurrent requests and a 30-second timeout. Registr
 authentication and scoped registry configuration are not implemented yet.
 
 `--install` requires `--write`. For npm it runs install at `--cwd` using the lockfile-detected
-pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. It does not run scripts
+aube/pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. Aube is detected
+from `aube-lock.yaml` (preferred over other lockfiles), or `packageManager: "aube@..."`
+when no supported lockfile exists, and runs `aube install`. Existing lockfiles from
+other managers retain their detection even though aube can also read them. It does not run scripts
 unless you explicitly request installation. Recursive mode still installs only once,
 at the supplied root. Installer output goes to stderr in JSON mode.
 

@@ -355,6 +355,7 @@ impl Ecosystem for Npm {
 
 fn package_manager(directory: &Path) -> Result<&'static str, EcosystemError> {
     for (lockfile, manager) in [
+        ("aube-lock.yaml", "aube"),
         ("pnpm-lock.yaml", "pnpm"),
         ("yarn.lock", "yarn"),
         ("bun.lock", "bun"),
@@ -374,7 +375,7 @@ fn package_manager(directory: &Path) -> Result<&'static str, EcosystemError> {
             .and_then(Value::as_str)
             .and_then(|s| s.split('@').next())
         {
-            for known in ["npm", "pnpm", "yarn", "bun"] {
+            for known in ["npm", "pnpm", "yarn", "bun", "aube"] {
                 if manager == known {
                     return Ok(known);
                 }
@@ -403,6 +404,61 @@ fn atomic_write(manifest: &Path, output: &[u8]) -> Result<(), EcosystemError> {
         Ok(())
     };
     write().map_err(|e| error(format!("writing {}", manifest.display()), e))
+}
+
+#[cfg(test)]
+mod package_manager_tests {
+    use super::*;
+
+    #[test]
+    fn detects_aube_lockfile_and_install_command() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        fs::write(directory.path().join("aube-lock.yaml"), "").expect("lockfile");
+        fs::write(directory.path().join("pnpm-lock.yaml"), "").expect("other lockfile");
+        assert_eq!(package_manager(directory.path()).expect("manager"), "aube");
+        let npm = Npm::new("https://registry.npmjs.org").expect("client");
+        let command = npm
+            .install_command(directory.path(), &[])
+            .expect("install command")
+            .expect("command");
+        let args: Vec<_> = command.get_args().collect();
+        if cfg!(windows) {
+            assert_eq!(command.get_program(), "cmd");
+            assert_eq!(args, ["/C", "aube", "install"]);
+        } else {
+            assert_eq!(command.get_program(), "aube");
+            assert_eq!(args, ["install"]);
+        }
+        assert_eq!(command.get_current_dir(), Some(directory.path()));
+    }
+
+    #[test]
+    fn package_manager_fallbacks_and_errors() {
+        let directory = tempfile::tempdir().expect("fixture directory");
+        let manifest = directory.path().join("package.json");
+        assert_eq!(package_manager(directory.path()).expect("default"), "npm");
+        for manager in ["aube", "npm", "pnpm", "yarn", "bun"] {
+            fs::write(
+                &manifest,
+                format!(r#"{{"packageManager":"{manager}@1.2.3"}}"#),
+            )
+            .expect("manifest");
+            assert_eq!(package_manager(directory.path()).expect("manager"), manager);
+        }
+        fs::write(&manifest, r#"{"packageManager":"aube@1.2.3"}"#).expect("manifest");
+        fs::write(directory.path().join("package-lock.json"), "").expect("lockfile");
+        assert_eq!(
+            package_manager(directory.path()).expect("lockfile wins"),
+            "npm"
+        );
+        fs::remove_file(directory.path().join("package-lock.json")).expect("remove lockfile");
+        for text in ["{}", r#"{"packageManager":"unknown@1"}"#] {
+            fs::write(&manifest, text).expect("manifest");
+            assert_eq!(package_manager(directory.path()).expect("default"), "npm");
+        }
+        fs::write(&manifest, "invalid json").expect("manifest");
+        assert!(package_manager(directory.path()).is_err());
+    }
 }
 
 #[cfg(test)]
