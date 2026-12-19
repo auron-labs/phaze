@@ -33,6 +33,10 @@ phaze --json --fail-on-outdated
 phaze major --ecosystem cargo # restrict to Cargo (also npm, composer, go, python)
 ```
 
+In a terminal, phaze shows which package managers it found and what it is doing while it
+checks. Results are then printed as one table per package manager. Output is plain text when
+piped; `--json` prints only the JSON.
+
 For npm, the default mode keeps the declared range, except `0.x` dependencies may move to newer
 `0.x` minors. Exact versions therefore only move in explicit modes. Stable dependencies
 exclude prereleases except in `newest` or a `latest` tag explicitly pointing to one.

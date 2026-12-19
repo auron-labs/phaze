@@ -31,6 +31,7 @@ globset = "0.4"
 tempfile = "3"
 wiremock = "0.6"
 assert_cmd = "2"
+superlighttui = "0.26"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

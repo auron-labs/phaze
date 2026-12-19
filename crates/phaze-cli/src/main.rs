@@ -1,7 +1,6 @@
 use std::{
     collections::BTreeMap,
-    env, fs,
-    io::{self, IsTerminal},
+    fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -12,11 +11,14 @@ use futures::{StreamExt, TryStreamExt, stream};
 use globset::{Glob, GlobMatcher};
 use phaze_cargo::Cargo;
 use phaze_composer::Composer;
-use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Update};
+use phaze_core::{DependencyKind, Ecosystem, Mode, Update};
 use phaze_go::Go;
 use phaze_npm::Npm;
 use phaze_python::Python;
 use regex::Regex;
+
+mod ui;
+use ui::{Live, Progress};
 
 #[derive(Debug, Clone, Copy, Default, ValueEnum)]
 enum CliMode {
@@ -144,13 +146,31 @@ async fn run(args: Args) -> Result<bool> {
         .iter()
         .map(|s| Filter::parse(s))
         .collect::<Result<_>>()?;
+    let selected: Vec<_> = ecosystems
+        .iter()
+        .filter(|ecosystem| {
+            args.ecosystem.is_empty() || args.ecosystem.iter().any(|id| id == ecosystem.id())
+        })
+        .collect();
+    let progress = Progress::default();
+    progress.detecting();
+    let live = if args.json {
+        None
+    } else {
+        Live::start(&progress, selected.len())
+    };
     let mut checked = 0;
-    let mut all_updates = Vec::new();
-    for ecosystem in ecosystems.iter().filter(|ecosystem| {
-        args.ecosystem.is_empty() || args.ecosystem.iter().any(|id| id == ecosystem.id())
-    }) {
+    let mut found = Vec::new();
+    for ecosystem in &selected {
         let dependencies = ecosystem.detect(&directory, args.recursive).await?;
-        let detected = !dependencies.is_empty();
+        if !dependencies.is_empty() {
+            progress.found(ecosystem.id());
+            found.push((ecosystem, dependencies));
+        }
+    }
+    progress.detection_done();
+    let mut results = Vec::new();
+    for (ecosystem, dependencies) in found {
         let dependencies: Vec<_> = dependencies
             .into_iter()
             .filter(|dep| {
@@ -163,11 +183,13 @@ async fn run(args: Args) -> Result<bool> {
             })
             .collect();
         checked += dependencies.len();
+        progress.checking(ecosystem.id(), dependencies.len());
         let mut updates: Vec<Update> = stream::iter(dependencies)
             .map(|dependency| {
-                let ecosystem = &ecosystem;
+                let progress = &progress;
                 async move {
                     let releases = ecosystem.resolve(&dependency).await?;
+                    progress.checked_one(ecosystem.id());
                     Ok::<_, anyhow::Error>(ecosystem.update(
                         &dependency,
                         &releases,
@@ -183,49 +205,39 @@ async fn run(args: Args) -> Result<bool> {
             (&a.dependency.manifest, &a.dependency.name)
                 .cmp(&(&b.dependency.manifest, &b.dependency.name))
         });
-        let mut manifests: BTreeMap<&Path, Vec<Update>> = BTreeMap::new();
-        for update in &updates {
-            manifests
-                .entry(&update.dependency.manifest)
-                .or_default()
-                .push(update.clone());
-        }
         if args.write {
+            progress.writing(ecosystem.id());
+            let mut manifests: BTreeMap<&Path, Vec<Update>> = BTreeMap::new();
+            for update in &updates {
+                manifests
+                    .entry(&update.dependency.manifest)
+                    .or_default()
+                    .push(update.clone());
+            }
             for (manifest, updates) in &manifests {
                 ecosystem.apply(manifest, updates).await?;
             }
         }
-        if !args.json {
-            let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
-            for (manifest, updates) in &manifests {
+        progress.done(ecosystem.id());
+        results.push((ecosystem, updates));
+    }
+    drop(live);
+    if !args.json {
+        let color = ui::use_color();
+        for (ecosystem, updates) in &results {
+            if updates.is_empty() {
+                println!("\n{}: up to date", ecosystem.id());
+            } else {
                 println!(
-                    "\n[{}] {}",
-                    ecosystem.id(),
-                    manifest
-                        .strip_prefix(&directory)
-                        .unwrap_or(manifest)
-                        .display()
+                    "\n{}",
+                    ui::updates_table(ecosystem.id(), updates, &directory, color)
                 );
-                for update in updates {
-                    let next = if color {
-                        let code = match update.diff {
-                            Diff::Major => 31,
-                            Diff::Minor => 33,
-                            Diff::Patch => 32,
-                            Diff::None => 0,
-                        };
-                        format!("\x1b[{code}m{}\x1b[0m", update.next)
-                    } else {
-                        update.next.clone()
-                    };
-                    println!(
-                        "  {:<30} {:>20}  →  {}",
-                        update.dependency.name, update.dependency.current, next
-                    );
-                }
             }
         }
-        if args.install && detected {
+    }
+    let mut all_updates = Vec::new();
+    for (ecosystem, updates) in results {
+        if args.install {
             for root in ecosystem.install_roots(&directory, &updates) {
                 let Some(mut command) = ecosystem.install_command(&root, &updates)? else {
                     continue;

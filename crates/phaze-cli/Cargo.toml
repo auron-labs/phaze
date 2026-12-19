@@ -24,6 +24,7 @@ futures.workspace = true
 serde_json.workspace = true
 regex.workspace = true
 globset.workspace = true
+superlighttui.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true

@@ -146,3 +146,51 @@ async fn mixed_ecosystems_and_restriction() {
         .assert()
         .success();
 }
+
+#[tokio::test]
+async fn prints_a_table_per_ecosystem() {
+    let server = MockServer::start().await;
+    Mock::given(path("/react"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"dist-tags":{"latest":"2.0.0"},"versions":{"2.0.0":{}}})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(path("/se/rd/serde"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("{\"vers\":\"1.0.0\",\"yanked\":false}\n"),
+        )
+        .mount(&server)
+        .await;
+    let directory = tempfile::tempdir().expect("fixture directory");
+    fs::write(
+        directory.path().join("package.json"),
+        "{\"dependencies\":{\"react\":\"^1.0.0\"}}\n",
+    )
+    .expect("npm fixture");
+    fs::write(
+        directory.path().join("Cargo.toml"),
+        "[dependencies]\nserde = \"1\"\n",
+    )
+    .expect("Cargo fixture");
+    let output = command()
+        .env("npm_config_registry", server.uri())
+        .env("PHAZE_CARGO_INDEX", server.uri())
+        .args(["major", "--cwd"])
+        .arg(directory.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let output = String::from_utf8(output).expect("UTF-8");
+    assert!(output.contains("npm · 1 update(s)"), "{output}");
+    assert!(output.contains("Package"), "{output}");
+    assert!(
+        output.contains("react") && output.contains("^2.0.0"),
+        "{output}"
+    );
+    assert!(output.contains("cargo: up to date"), "{output}");
+    assert!(!output.contains('\x1b'), "{output:?}");
+}
