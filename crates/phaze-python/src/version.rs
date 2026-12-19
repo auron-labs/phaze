@@ -115,14 +115,28 @@ impl<'a> Constraint<'a> {
         format!("{op}{}{value}{}", self.spacing, self.suffix)
     }
 
+    /// Replace the whole constraint with an exact version; a Poetry bare version stays bare.
+    fn pin(&self, version: &Version) -> String {
+        let op = if self.op.is_empty() { "" } else { "==" };
+        format!("{op}{}{version}", self.spacing)
+    }
+
+    fn is_exact(&self) -> bool {
+        matches!(self.op, "" | "==") && self.suffix.trim().is_empty()
+    }
+
     fn render(
         &self,
         original: &str,
         version: &Version,
         mode: Mode,
         latest: bool,
+        pin: bool,
     ) -> Option<String> {
-        if version < &self.version || !self.rest.contains(version) {
+        if version < &self.version
+            || (self.op == ">" && version == &self.version)
+            || !self.rest.contains(version)
+        {
             return None;
         }
         if !matches!(mode, Mode::Newest | Mode::Latest)
@@ -141,8 +155,10 @@ impl<'a> Constraint<'a> {
         if !permitted {
             return None;
         }
-        let next = if version == &self.version {
+        let next = if version == &self.version && (!pin || self.is_exact()) {
             original.to_owned()
+        } else if pin {
+            self.pin(version)
         } else {
             self.bump(version)
         };
@@ -155,6 +171,7 @@ pub(crate) fn select_update(
     current: &str,
     releases: &[Release],
     mode: Mode,
+    pin: bool,
 ) -> Option<(String, Diff)> {
     let (editable, guard) = split_guard(current);
     let guard_check = match guard {
@@ -177,7 +194,7 @@ pub(crate) fn select_update(
             let mut baseline = None;
             let mut specs = Vec::new();
             for (original, constraint) in &constraints {
-                let next = constraint.render(original, &version, mode, release.latest)?;
+                let next = constraint.render(original, &version, mode, release.latest, pin)?;
                 if &next != original {
                     let anchor = &constraint.version;
                     baseline =
@@ -189,7 +206,9 @@ pub(crate) fn select_update(
         })
         .max_by(|a, b| a.0.cmp(&b.0))?;
     let baseline = baseline?;
-    let diff = if !same_version_line(baseline, &version, 1) {
+    let diff = if baseline == &version {
+        Diff::None
+    } else if !same_version_line(baseline, &version, 1) {
         Diff::Major
     } else if !same_version_line(baseline, &version, 2) {
         Diff::Minor

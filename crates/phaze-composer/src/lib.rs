@@ -76,24 +76,21 @@ impl Constraint {
         } else {
             3
         };
-        let numbers = match precision {
-            1 => version.major.to_string(),
-            2 => format!("{}.{}", version.major, version.minor),
-            _ => format!("{}.{}.{}", version.major, version.minor, version.patch),
-        };
-        let suffix = if let Some(number) = post_release {
-            format!("-patch{number}")
-        } else if version.pre.is_empty() {
-            String::new()
-        } else {
-            format!("-{}", version.pre)
-        };
         let prefix = if self.operator == ">" {
             self.prefix.replacen('>', ">=", 1)
         } else {
             self.prefix.clone()
         };
-        format!("{prefix}{numbers}{suffix}")
+        format!("{prefix}{}", render_version(version, precision))
+    }
+
+    /// Replace the range with the exact full version, keeping an optional v.
+    pub fn pin(&self, version: &Version) -> String {
+        let prefix = self
+            .prefix
+            .strip_prefix(&self.operator)
+            .unwrap_or(&self.prefix);
+        format!("{}{}", prefix.trim_start(), render_version(version, 3))
     }
 
     fn matches(&self, version: &Version) -> bool {
@@ -141,6 +138,31 @@ impl Constraint {
             })
             .max_by(|a, b| a.version.cmp(&b.version))
     }
+
+    /// Like `select`, but a pin may keep the declared version when nothing newer qualifies.
+    pub fn select_pin<'a>(&self, releases: &'a [Release], mode: Mode) -> Option<&'a Release> {
+        self.select(releases, mode).or_else(|| {
+            releases
+                .iter()
+                .find(|r| r.version == self.version && self.operator != ">")
+        })
+    }
+}
+
+fn render_version(version: &Version, precision: usize) -> String {
+    let numbers = match precision {
+        1 => version.major.to_string(),
+        2 => format!("{}.{}", version.major, version.minor),
+        _ => format!("{}.{}.{}", version.major, version.minor, version.patch),
+    };
+    let suffix = if let Some(number) = version.build.as_str().strip_prefix("composer-patch.") {
+        format!("-patch{number}")
+    } else if version.pre.is_empty() {
+        String::new()
+    } else {
+        format!("-{}", version.pre)
+    };
+    format!("{numbers}{suffix}")
 }
 
 /// Convert representable Composer release suffixes to semver.
@@ -284,6 +306,22 @@ pub fn parse_manifest(path: &Path, text: &str) -> Result<Vec<Dependency>, Ecosys
     Ok(dependencies)
 }
 
+fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) -> Option<Update> {
+    let constraint = Constraint::parse(&dependency.current)?;
+    let (release, next) = if pin {
+        let release = constraint.select_pin(releases, mode)?;
+        (release, constraint.pin(&release.version))
+    } else {
+        let release = constraint.select(releases, mode)?;
+        (release, constraint.bump(&release.version))
+    };
+    (next != dependency.current).then(|| Update {
+        dependency: dependency.clone(),
+        next,
+        diff: classify(&constraint.version, &release.version),
+    })
+}
+
 #[async_trait]
 impl Ecosystem for Composer {
     fn id(&self) -> &'static str {
@@ -313,17 +351,10 @@ impl Ecosystem for Composer {
         Ok(Composer::install_command(self, root, &updates))
     }
     fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
-        let constraint = Constraint::parse(&dependency.current)?;
-        let release = constraint.select(releases, mode)?;
-        let next = constraint.bump(&release.version);
-        if next == dependency.current {
-            return None;
-        }
-        Some(Update {
-            dependency: dependency.clone(),
-            next,
-            diff: classify(&constraint.version, &release.version),
-        })
+        select(dependency, releases, mode, false)
+    }
+    fn pin(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        select(dependency, releases, mode, true)
     }
 
     async fn detect(
@@ -549,6 +580,32 @@ mod tests {
             latest: v == "2.0.0",
         })
         .collect()
+    }
+
+    #[test]
+    fn pins_use_exact_versions() {
+        let releases = releases();
+        for (input, expected) in [
+            ("^1.2", Some("1.9.0")),
+            ("~1.2.3", Some("1.2.9")),
+            ("^v1.2", Some("v1.9.0")),
+            ("v1.9.0", None),
+            ("1.9", Some("1.9.0")),
+            (">=1.2", Some("2.0.0")),
+            (">2.0.0", None),
+        ] {
+            let dependency = Dependency {
+                name: "acme/pkg".into(),
+                current: input.into(),
+                kind: DependencyKind::Prod,
+                manifest: "composer.json".into(),
+            };
+            let actual = Composer::new("http://unused.test")
+                .expect("client")
+                .pin(&dependency, &releases, Mode::Default)
+                .map(|update| update.next);
+            assert_eq!(actual.as_deref(), expected, "{input}");
+        }
     }
 
     #[test]

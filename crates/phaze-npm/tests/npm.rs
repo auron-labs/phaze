@@ -1,7 +1,8 @@
 use std::{fs, path::Path};
 
-use phaze_core::{Dependency, DependencyKind, Diff, Ecosystem, Update};
+use phaze_core::{Dependency, DependencyKind, Diff, Ecosystem, Mode, Release, Update};
 use phaze_npm::{Npm, parse_manifest, registry_spec, rewrite_manifest, updated_spec};
+use semver::Version;
 use serde_json::json;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -133,4 +134,65 @@ async fn registry_discovery_write_and_errors() {
         .expect("empty metadata")
         .is_empty()
     );
+}
+
+#[test]
+fn pin_writes_exact_versions() {
+    let npm = Npm::new("http://unused.test").expect("client");
+    let releases: Vec<_> = ["1.2.3", "1.9.0", "2.0.0"]
+        .into_iter()
+        .map(|version| Release {
+            version: Version::parse(version).expect("fixture version"),
+            latest: version == "2.0.0",
+        })
+        .collect();
+    for (name, current, kind, expected) in [
+        (
+            "a",
+            "^1.2.3",
+            DependencyKind::Prod,
+            Some(("1.9.0", Diff::Minor)),
+        ),
+        (
+            "a",
+            "~1.2",
+            DependencyKind::Dev,
+            Some(("1.2.3", Diff::Patch)),
+        ),
+        (
+            "a",
+            "npm:real@^1.2.3",
+            DependencyKind::Prod,
+            Some(("npm:real@1.9.0", Diff::Minor)),
+        ),
+        (
+            "a",
+            "^1.9.0",
+            DependencyKind::Prod,
+            Some(("1.9.0", Diff::None)),
+        ),
+        ("a", "1.9.0", DependencyKind::Prod, None),
+        ("a", "<2.0.0", DependencyKind::Prod, None),
+        (
+            "a",
+            "^1.2.3",
+            DependencyKind::Peer,
+            Some(("^1.9.0", Diff::Minor)),
+        ),
+    ] {
+        let dependency = Dependency {
+            name: name.into(),
+            current: current.into(),
+            kind,
+            manifest: "package.json".into(),
+        };
+        let actual = npm
+            .pin(&dependency, &releases, Mode::Default)
+            .map(|update| (update.next, update.diff));
+        assert_eq!(
+            actual,
+            expected.map(|(next, diff)| (next.to_owned(), diff)),
+            "{current} {kind:?}"
+        );
+    }
 }

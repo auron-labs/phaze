@@ -194,3 +194,37 @@ async fn prints_a_table_per_ecosystem() {
     assert!(output.contains("cargo: up to date"), "{output}");
     assert!(!output.contains('\x1b'), "{output:?}");
 }
+
+#[tokio::test]
+async fn pin_writes_exact_versions_and_is_idempotent() {
+    let server = MockServer::start().await;
+    Mock::given(path("/react"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"dist-tags":{"latest":"2.0.0"},"versions":{"1.0.0":{},"1.5.0":{},"2.0.0":{}}}),
+        ))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let manifest = dir.path().join("package.json");
+    fs::write(&manifest, "{\"dependencies\":{\"react\":\"^1.0.0\"}}\n").expect("fixture manifest");
+    command()
+        .env("npm_config_registry", server.uri())
+        .args(["--pin", "-w", "--cwd"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(&manifest).expect("pinned manifest"),
+        "{\"dependencies\":{\"react\":\"1.5.0\"}}\n"
+    );
+    let output = command()
+        .env("npm_config_registry", server.uri())
+        .args(["--pin", "--json", "--cwd"])
+        .arg(dir.path())
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert_eq!(String::from_utf8(output).expect("UTF-8"), "[]\n");
+}

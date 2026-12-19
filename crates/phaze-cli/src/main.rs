@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
@@ -9,9 +9,11 @@ use anyhow::{Context, Result};
 use clap::{Parser, ValueEnum};
 use futures::{StreamExt, TryStreamExt, stream};
 use globset::{Glob, GlobMatcher};
+use phaze_actions::Actions;
 use phaze_cargo::Cargo;
 use phaze_composer::Composer;
-use phaze_core::{DependencyKind, Ecosystem, Mode, Update};
+use phaze_core::{Check, DependencyKind, Ecosystem, Mode, Update};
+use phaze_docker::Docker;
 use phaze_go::Go;
 use phaze_npm::Npm;
 use phaze_python::Python;
@@ -55,6 +57,9 @@ struct Args {
     mode: CliMode,
     #[arg(short, long)]
     write: bool,
+    /// Pin to exact versions; images and actions also get their digest or commit SHA.
+    #[arg(long)]
+    pin: bool,
     #[arg(short, long)]
     recursive: bool,
     /// Comma-separated package name globs or /regex/ patterns.
@@ -170,6 +175,7 @@ async fn run(args: Args) -> Result<bool> {
     }
     progress.detection_done();
     let mut results = Vec::new();
+    let mut skipped = BTreeSet::new();
     for (ecosystem, dependencies) in found {
         let dependencies: Vec<_> = dependencies
             .into_iter()
@@ -184,23 +190,30 @@ async fn run(args: Args) -> Result<bool> {
             .collect();
         checked += dependencies.len();
         progress.checking(ecosystem.id(), dependencies.len());
-        let mut updates: Vec<Update> = stream::iter(dependencies)
+        let checks: Vec<_> = stream::iter(dependencies)
             .map(|dependency| {
                 let progress = &progress;
                 async move {
-                    let releases = ecosystem.resolve(&dependency).await?;
+                    let check = ecosystem
+                        .check(&dependency, args.mode.into(), args.pin)
+                        .await?;
                     progress.checked_one(ecosystem.id());
-                    Ok::<_, anyhow::Error>(ecosystem.update(
-                        &dependency,
-                        &releases,
-                        args.mode.into(),
-                    ))
+                    Ok::<_, anyhow::Error>((dependency.name, check))
                 }
             })
             .buffer_unordered(16)
-            .try_filter_map(|update| async { Ok(update) })
             .try_collect()
             .await?;
+        let mut updates: Vec<Update> = Vec::new();
+        for (name, check) in checks {
+            match check {
+                Check::Current => {}
+                Check::Update(update) => updates.push(update),
+                Check::Skipped(reason) => {
+                    skipped.insert(format!("{name}: {reason}"));
+                }
+            }
+        }
         updates.sort_by(|a, b| {
             (&a.dependency.manifest, &a.dependency.name)
                 .cmp(&(&b.dependency.manifest, &b.dependency.name))
@@ -222,6 +235,9 @@ async fn run(args: Args) -> Result<bool> {
         results.push((ecosystem, updates));
     }
     drop(live);
+    for skip in &skipped {
+        eprintln!("phaze: skipped {skip}");
+    }
     if !args.json {
         let color = ui::use_color();
         for (ecosystem, updates) in &results {
@@ -283,5 +299,7 @@ fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {
         Box::new(Composer::from_env()?),
         Box::new(Go::from_env()?),
         Box::new(Python::from_env()?),
+        Box::new(Docker::from_env()?),
+        Box::new(Actions::from_env()?),
     ])
 }

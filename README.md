@@ -3,7 +3,8 @@
 A Rust dependency updater inspired by [taze](https://github.com/antfu-collective/taze).
 Check a project's dependencies, review newer versions, then write the updates.
 Supports npm `package.json`, Rust `Cargo.toml`, PHP Composer `composer.json`, Go `go.mod`,
-and Python `pyproject.toml` and `requirements*.txt`, including mixed repositories.
+Python `pyproject.toml` and `requirements*.txt`, Docker Compose files, and GitHub Actions
+workflows, including mixed repositories.
 No ecosystem runtime is needed to check or write manifests.
 
 ## Install
@@ -26,11 +27,12 @@ phaze patch                  # stay within the current major and minor
 phaze latest                 # use the registry's latest release
 phaze newest                 # highest version, including prereleases (not publish date)
 phaze major -w               # write updates, retaining range operators
+phaze --pin -w               # write exact versions, plus digests for images and actions
 phaze major -rw --install    # recursive updates, then package-manager install
 phaze --cwd ./frontend --dev
 phaze --prod --include 'react*,@types/*' --exclude '/^react-native/'
 phaze --json --fail-on-outdated
-phaze major --ecosystem cargo # restrict to Cargo (also npm, composer, go, python)
+phaze major --ecosystem cargo # restrict to Cargo (also npm, composer, go, python, docker, actions)
 ```
 
 In a terminal, phaze shows which package managers it found and what it is doing while it
@@ -63,6 +65,11 @@ quotes and `${VAR}` expansion; comment lines are ignored and invalid HTTP(S) URL
 fall through to the next source. Requests use npm's abbreviated
 metadata with a limit of 16 concurrent requests and a 30-second timeout. Registry
 authentication and scoped registry configuration are not implemented yet.
+
+`--pin` writes the exact version selected by the mode instead of a range, including for
+dependencies that are already up to date: `^1.2.3` becomes `1.9.0` (npm, Composer), `=1.9.0`
+(Cargo), or `==1.9.0` (Python). Go requirements are already exact, and npm peer dependencies
+keep their ranges. Docker images and GitHub Actions also get a digest or commit SHA.
 
 `--install` requires `--write`. For npm it runs install at `--cwd` using the lockfile-detected
 aube/pnpm/yarn/bun/npm, falling back to `packageManager`, then npm. Aube is detected
@@ -193,6 +200,49 @@ prereleases for stable dependencies. Checks do not evaluate interpreter or
 platform compatibility. `--install` does not run a Python package manager or
 refresh Python lockfiles.
 
+## Docker Compose
+
+Reads `docker-compose` and `compose` files with the extensions `.yaml`, `.yml`, `.yaml.j2`,
+`.yml.j2`, and `.j2` that have a top-level `services` key, and checks each service's `image`.
+Services with `build`, images containing Jinja (`{{ ... }}`) or Compose variables (`${...}`),
+and images with a digest but no tag are left alone. Writing changes only the tag and digest,
+so templates keep their expressions, blocks, and formatting. Templates must be valid
+YAML once their Jinja is set aside. Recursive discovery skips hidden directories,
+`node_modules`, `vendor`, and `target`.
+
+Tags are versions with one to three numeric components, an optional `v`, and an optional
+variant such as `-alpine`. Updates keep the precision, `v`, and variant: `1.25-alpine` becomes
+`1.27-alpine`. Tags have no range operators, so the default mode stays within the current major,
+like `minor`; `latest` and `newest` behave like `major`. Other tags, such as `latest` or
+`bookworm`, only change with `--pin`.
+
+`--pin` selects the most precise matching tag and adds its digest: `nginx:1.25` becomes
+`nginx:1.27.3@sha256:...`, and `nginx:latest` becomes `nginx:latest@sha256:...`. Images that
+already have a digest get a new one whenever their tag is updated. Multi-platform images use the
+index digest.
+
+Any registry supporting the Docker Registry HTTP API v2 works, with anonymous access only.
+Images the registry refuses or cannot find are reported on stderr and skipped.
+`PHAZE_DOCKER_REGISTRY` overrides the Docker Hub URL, `https://registry-1.docker.io`.
+
+## GitHub Actions
+
+Checks `uses` in `.github/workflows`, the root `action.yml`, and actions below
+`.github/actions`, including reusable workflows; `-r` also finds nested projects and actions.
+These count as `--dev` dependencies. Local (`./`) and `docker://` references, commit SHAs without
+a version comment, and `uses` inside inline mappings are left alone.
+
+Updates keep the tag's precision: `v4` becomes `v5` and `v4.1.0` becomes `v5.0.1`. The default
+mode stays within the current major, like `minor`. `latest` selects the highest stable version.
+Branches and other non-version refs only change with `--pin`.
+
+`--pin` writes the commit SHA with the version in a comment, as in
+`actions/checkout@<sha> # v4.3.1`; a branch is pinned to its current commit. References already
+in that form are updated together with their comment, with or without `--pin`.
+
+Tags are read over Git's HTTP protocol, so no API token is needed. Repositories that are private
+or missing are reported on stderr and skipped. `PHAZE_GITHUB_URL` overrides `https://github.com`.
+
 ## Architecture
 
 - `phaze-core`: dependency/release/update models, async `Ecosystem` contract, semver selection.
@@ -201,12 +251,16 @@ refresh Python lockfiles.
 - `phaze-composer`: Composer constraints, Packagist metadata, composer.json discovery and writing.
 - `phaze-go`: go.mod parsing and writing, Go version rules, and module proxy metadata.
 - `phaze-python`: Python manifest discovery and writing, PEP 440 constraints, PyPI metadata.
+- `phaze-docker`: Compose discovery, Jinja masking, image tag selection, and registry access.
+- `phaze-actions`: workflow and action discovery, tag selection, and Git ref advertisements.
+- `phaze-yaml`: locating YAML scalars and editing them without reformatting.
 - `phaze-cli`: clap arguments, filtering, bounded checks, output, installation.
 
 To add an ecosystem, create a `crates/phaze-<ecosystem>` crate depending on
 `phaze-core`, implement `Ecosystem` (including `id`, `install_command`, discovery,
 registry resolution, and writing), and add its adapter to the CLI's `ecosystems()` registry.
-Override `update` for ecosystem-specific constraints. Keep protocol rules out of core.
+Override `update` and `pin` for ecosystem-specific constraints, or `check` when references are
+tags and digests rather than semver requirements. Keep protocol rules out of core.
 Library errors implement `Error`; the CLI adds application context with `anyhow`.
 Workspace dependencies and lints are shared. Layout and idioms follow
 [rust-anything](https://github.com/erkamyaman/rust-anything) and

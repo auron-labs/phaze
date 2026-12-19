@@ -203,6 +203,36 @@ pub fn rewrite_manifest(text: &str, updates: &[Update]) -> Result<String, Ecosys
     Ok(document.to_string())
 }
 
+/// A bare Cargo version is a caret range, so pins need the explicit `=` operator.
+fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) -> Option<Update> {
+    let spec = Spec::parse(&dependency.current)?;
+    let (releases, selection_mode) = if mode == Mode::Default {
+        let requirement = VersionReq::parse(&dependency.current).ok()?;
+        (
+            releases
+                .iter()
+                .filter(|release| requirement.matches(&release.version))
+                .cloned()
+                .collect::<Vec<_>>(),
+            Mode::Major,
+        )
+    } else {
+        (releases.to_vec(), mode)
+    };
+    let (release, next) = if pin {
+        let release = spec.select_pin(&releases, selection_mode)?;
+        (release, format!("={}", release.version))
+    } else {
+        let release = spec.select(&releases, selection_mode)?;
+        (release, spec.bump(&release.version))
+    };
+    (next != dependency.current).then(|| Update {
+        dependency: dependency.clone(),
+        next,
+        diff: classify(&spec.version, &release.version),
+    })
+}
+
 #[async_trait]
 impl Ecosystem for Cargo {
     fn id(&self) -> &'static str {
@@ -261,27 +291,11 @@ impl Ecosystem for Cargo {
     }
 
     fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
-        let spec = Spec::parse(&dependency.current)?;
-        let (releases, selection_mode) = if mode == Mode::Default {
-            let requirement = VersionReq::parse(&dependency.current).ok()?;
-            (
-                releases
-                    .iter()
-                    .filter(|release| requirement.matches(&release.version))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                Mode::Major,
-            )
-        } else {
-            (releases.to_vec(), mode)
-        };
-        let release = spec.select(&releases, selection_mode)?;
-        let next = spec.bump(&release.version);
-        (next != dependency.current).then(|| Update {
-            dependency: dependency.clone(),
-            next,
-            diff: classify(&spec.version, &release.version),
-        })
+        select(dependency, releases, mode, false)
+    }
+
+    fn pin(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        select(dependency, releases, mode, true)
     }
 
     async fn detect(

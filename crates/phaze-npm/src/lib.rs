@@ -206,6 +206,24 @@ pub fn updated_spec(current: &str, next: &str) -> String {
         .map_or_else(|| next.to_owned(), |(name, _)| format!("npm:{name}@{next}"))
 }
 
+fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) -> Option<Update> {
+    let (_, current) = registry_spec(&dependency.name, &dependency.current)?;
+    let spec = Spec::parse(current)?;
+    let (release, version) = if pin {
+        let release = spec.select_pin(releases, mode)?;
+        (release, release.version.to_string())
+    } else {
+        let release = spec.select(releases, mode)?;
+        (release, spec.bump(&release.version))
+    };
+    let next = updated_spec(&dependency.current, &version);
+    (next != dependency.current).then(|| Update {
+        dependency: dependency.clone(),
+        next,
+        diff: classify(&spec.version, &release.version),
+    })
+}
+
 /// Parse supported registry dependencies, skipping unsupported protocols and ranges.
 pub fn parse_manifest(path: &Path, text: &str) -> Result<Vec<Dependency>, EcosystemError> {
     let value: Value =
@@ -256,15 +274,16 @@ impl Ecosystem for Npm {
         Ok(Some(command))
     }
     fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
-        let (_, current) = registry_spec(&dependency.name, &dependency.current)?;
-        let spec = Spec::parse(current)?;
-        let release = spec.select(releases, mode)?;
-        let next = updated_spec(&dependency.current, &spec.bump(&release.version));
-        (next != dependency.current).then(|| Update {
-            dependency: dependency.clone(),
-            next,
-            diff: classify(&spec.version, &release.version),
-        })
+        select(dependency, releases, mode, false)
+    }
+    fn pin(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        // Peer ranges express compatibility, so they are never narrowed to one version.
+        select(
+            dependency,
+            releases,
+            mode,
+            dependency.kind != DependencyKind::Peer,
+        )
     }
     async fn detect(
         &self,

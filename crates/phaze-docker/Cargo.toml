@@ -1,0 +1,27 @@
+[package]
+name = "phaze-docker"
+description = "Docker Compose image updates for phaze"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+phaze-core.workspace = true
+phaze-yaml.workspace = true
+async-trait.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+saphyr-parser.workspace = true
+semver.workspace = true
+tokio.workspace = true
+walkdir.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

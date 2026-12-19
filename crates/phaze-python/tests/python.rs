@@ -459,3 +459,64 @@ async fn discovers_nested_projects_but_not_virtual_environments() {
             .any(|dep| dep.manifest.ends_with("nested/requirements-ci.txt"))
     );
 }
+
+#[tokio::test]
+async fn pin_replaces_whole_constraints_and_is_idempotent() {
+    let server = MockServer::start().await;
+    Mock::given(path("/pypi/demo-pkg/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "info": {"version":"2.1"},
+            "releases": {"1.2":[{}], "1.9":[{}], "2.1":[{}]}
+        })))
+        .mount(&server)
+        .await;
+    let adapter = Python::new(&server.uri()).expect("adapter");
+    let pin = |path: &'static str, source: String| {
+        let adapter = &adapter;
+        async move {
+            let mut updates = Vec::new();
+            for dependency in parse_manifest(Path::new(path), &source).expect("manifest") {
+                let releases = adapter.resolve(&dependency).await.expect("releases");
+                updates.extend(adapter.pin(&dependency, &releases, Mode::Default));
+            }
+            (
+                updates.clone(),
+                rewrite_manifest(Path::new(path), &source, &updates).expect("rewrite"),
+            )
+        }
+    };
+
+    for (path, source, expected) in [
+        ("requirements.txt", "demo-pkg~=1.2\n", "demo-pkg==1.9\n"),
+        (
+            "pyproject.toml",
+            "[tool.poetry.dependencies]\ndemo-pkg = '^1.2'\n",
+            "[tool.poetry.dependencies]\ndemo-pkg = '==1.9'\n",
+        ),
+        (
+            "pyproject.toml",
+            concat!(
+                "[project]\ndependencies = ['Demo_Pkg>=1.2,<2']\n",
+                "[tool.poetry.dependencies]\ndemo-pkg = '^1.2'\n",
+            ),
+            concat!(
+                "[project]\ndependencies = ['Demo_Pkg==1.9']\n",
+                "[tool.poetry.dependencies]\ndemo-pkg = '==1.9'\n",
+            ),
+        ),
+    ] {
+        let (updates, rewritten) = pin(path, source.to_owned()).await;
+        assert_eq!(rewritten, expected);
+        assert_eq!(updates.len(), 1, "{source}");
+        assert!(pin(path, rewritten).await.0.is_empty(), "{expected}");
+    }
+    let (updates, _) = pin("requirements.txt", "demo-pkg>=1.2\n".into()).await;
+    assert_eq!(updates[0].next, "==2.1");
+    let (updates, _) = pin("requirements.txt", "demo-pkg>2.1\n".into()).await;
+    assert!(updates.is_empty(), "{updates:?}");
+    let (updates, _) = pin("requirements.txt", "demo-pkg~=1.9\n".into()).await;
+    assert_eq!(
+        (updates[0].next.as_str(), updates[0].diff),
+        ("==1.9", Diff::None)
+    );
+}

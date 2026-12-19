@@ -17,6 +17,8 @@ phaze-cargo.workspace = true
 phaze-composer = { path = "../phaze-composer" }
 phaze-go.workspace = true
 phaze-python = { path = "../phaze-python" }
+phaze-docker.workspace = true
+phaze-actions.workspace = true
 clap.workspace = true
 tokio.workspace = true
 anyhow.workspace = true

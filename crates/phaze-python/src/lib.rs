@@ -76,6 +76,15 @@ struct Distribution {
     yanked: bool,
 }
 
+fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) -> Option<Update> {
+    let (next, diff) = select_update(&dependency.current, releases, mode, pin)?;
+    Some(Update {
+        dependency: dependency.clone(),
+        next,
+        diff,
+    })
+}
+
 #[async_trait]
 impl Ecosystem for Python {
     fn id(&self) -> &'static str {
@@ -91,12 +100,11 @@ impl Ecosystem for Python {
     }
 
     fn update(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
-        let (next, diff) = select_update(&dependency.current, releases, mode)?;
-        Some(Update {
-            dependency: dependency.clone(),
-            next,
-            diff,
-        })
+        select(dependency, releases, mode, false)
+    }
+
+    fn pin(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        select(dependency, releases, mode, true)
     }
 
     async fn detect(

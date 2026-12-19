@@ -119,6 +119,39 @@ fn cargo_caret_and_precision() {
 }
 
 #[test]
+fn cargo_pin_uses_exact_requirement() {
+    let cargo = Cargo::new("http://unused.test").expect("client");
+    let releases: Vec<_> = ["1.4.9", "1.9.0", "2.5.9"]
+        .into_iter()
+        .map(|version| Release {
+            version: Version::parse(version).expect("fixture version"),
+            latest: version == "2.5.9",
+        })
+        .collect();
+    for (current, expected) in [
+        ("1.4", Some("=1.9.0")),
+        ("^1.9.0", Some("=1.9.0")),
+        ("=1.4.9", None),
+        ("<2", None),
+    ] {
+        let dep = Dependency {
+            name: "fixture".into(),
+            current: current.into(),
+            kind: DependencyKind::Prod,
+            manifest: "Cargo.toml".into(),
+        };
+        assert_eq!(
+            cargo
+                .pin(&dep, &releases, Mode::Default)
+                .as_ref()
+                .map(|update| update.next.as_str()),
+            expected,
+            "{current}"
+        );
+    }
+}
+
+#[test]
 fn independent_install_roots_and_workspace_deduplication() {
     let cargo = Cargo::new("http://unused.test").expect("client");
     let directory = tempfile::tempdir().expect("fixture directory");

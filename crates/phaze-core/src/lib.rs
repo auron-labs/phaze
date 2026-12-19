@@ -153,6 +153,16 @@ impl Spec {
             })
             .max_by(|a, b| a.version.cmp(&b.version))
     }
+
+    /// Select the release to pin: the `select` result, else the declared version itself when
+    /// published and allowed by the range. Upper bounds are never pinned.
+    pub fn select_pin<'a>(&self, releases: &'a [Release], mode: Mode) -> Option<&'a Release> {
+        self.select(releases, mode).or_else(|| {
+            releases.iter().find(|release| {
+                release.version == self.version && !matches!(self.prefix.trim(), "<" | "<=" | ">")
+            })
+        })
+    }
 }
 
 /// An update ready to display or apply.
@@ -161,6 +171,21 @@ pub struct Update {
     pub dependency: Dependency,
     pub next: String,
     pub diff: Diff,
+}
+
+/// The outcome of checking one dependency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Check {
+    Current,
+    Update(Update),
+    /// The source refused or does not know the dependency, with the reason to report.
+    Skipped(String),
+}
+
+impl From<Option<Update>> for Check {
+    fn from(update: Option<Update>) -> Self {
+        update.map_or(Self::Current, Self::Update)
+    }
 }
 
 /// Shared adapter failures with actionable context.
@@ -198,6 +223,28 @@ pub trait Ecosystem: Send + Sync {
             diff: classify(&spec.version, &release.version),
         })
     }
+    /// Like `update`, but write the selected release (or the declared version when nothing newer
+    /// qualifies) as an exact requirement, even when it already satisfies the declared range.
+    /// Ecosystems that only declare exact versions keep the default.
+    fn pin(&self, dependency: &Dependency, releases: &[Release], mode: Mode) -> Option<Update> {
+        self.update(dependency, releases, mode)
+    }
+    /// Look up a dependency and select its update. Adapters whose references are tags and digests
+    /// rather than semver requirements override this instead of `resolve`, `update`, and `pin`.
+    async fn check(
+        &self,
+        dependency: &Dependency,
+        mode: Mode,
+        pin: bool,
+    ) -> Result<Check, EcosystemError> {
+        let releases = self.resolve(dependency).await?;
+        Ok(if pin {
+            self.pin(dependency, &releases, mode)
+        } else {
+            self.update(dependency, &releases, mode)
+        }
+        .into())
+    }
     /// Discover dependency declarations, optionally walking nested projects.
     async fn detect(
         &self,
@@ -205,7 +252,9 @@ pub trait Ecosystem: Send + Sync {
         recursive: bool,
     ) -> Result<Vec<Dependency>, EcosystemError>;
     /// Resolve non-deprecated releases for a dependency.
-    async fn resolve(&self, dependency: &Dependency) -> Result<Vec<Release>, EcosystemError>;
+    async fn resolve(&self, _dependency: &Dependency) -> Result<Vec<Release>, EcosystemError> {
+        Ok(Vec::new())
+    }
     /// Apply updates belonging to one manifest.
     async fn apply(&self, manifest: &Path, updates: &[Update]) -> Result<(), EcosystemError>;
 }
@@ -292,6 +341,27 @@ mod tests {
         for prefix in ["^", "~", ">=", "", "=", "<", "<="] {
             let spec = Spec::parse(&format!("{prefix}1.2.3")).expect("valid fixture");
             assert_eq!(spec.bump(&Version::new(2, 3, 4)), format!("{prefix}2.3.4"));
+        }
+    }
+
+    #[test]
+    fn pin_selects_newest_or_keeps_declared_version() {
+        let releases = releases();
+        for (spec, mode, expected) in [
+            ("^1.2.3", Mode::Default, Some("1.9.0")),
+            ("^1.9.0", Mode::Default, Some("1.9.0")),
+            ("1.9.0", Mode::Default, Some("1.9.0")),
+            ("^1.9.0", Mode::Latest, Some("2.0.0")),
+            ("^1.5.0", Mode::Patch, None),
+            (">2.0.0", Mode::Major, None),
+            ("<2.0.0", Mode::Major, None),
+            ("<=2.0.0", Mode::Default, None),
+        ] {
+            let actual = Spec::parse(spec)
+                .expect("valid fixture")
+                .select_pin(&releases, mode)
+                .map(|r| r.version.to_string());
+            assert_eq!(actual.as_deref(), expected, "{spec} {mode:?}");
         }
     }
 

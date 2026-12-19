@@ -14,6 +14,10 @@ phaze-core = { path = "crates/phaze-core" }
 phaze-npm = { path = "crates/phaze-npm" }
 phaze-cargo = { path = "crates/phaze-cargo" }
 phaze-go = { path = "crates/phaze-go" }
+phaze-docker = { path = "crates/phaze-docker" }
+phaze-actions = { path = "crates/phaze-actions" }
+phaze-yaml = { path = "crates/phaze-yaml" }
+saphyr-parser = "0.4"
 toml_edit = "0.23"
 async-trait = "0.1"
 thiserror = "2"

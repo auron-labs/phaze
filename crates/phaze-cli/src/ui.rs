@@ -196,6 +196,24 @@ pub fn use_color() -> bool {
     io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()
 }
 
+/// Abbreviate full commit SHAs and sha256 digests to seven characters so they fit in a table cell.
+fn short_digests(value: &str) -> String {
+    value
+        .split_inclusive(|c: char| !c.is_ascii_alphanumeric())
+        .map(|part| {
+            let (word, delimiter) = part.split_at(
+                part.find(|c: char| !c.is_ascii_alphanumeric())
+                    .unwrap_or(part.len()),
+            );
+            if matches!(word.len(), 40 | 64) && word.bytes().all(|b| b.is_ascii_hexdigit()) {
+                format!("{}{delimiter}", &word[..7])
+            } else {
+                part.to_owned()
+            }
+        })
+        .collect()
+}
+
 /// Render one ecosystem's updates as a table, optionally with ANSI colour.
 pub fn updates_table(id: &str, updates: &[Update], root: &Path, color: bool) -> String {
     let manifest = |update: &Update| {
@@ -217,8 +235,8 @@ pub fn updates_table(id: &str, updates: &[Update], root: &Path, color: bool) -> 
         .map(|update| {
             let mut row = vec![
                 update.dependency.name.clone(),
-                update.dependency.current.clone(),
-                update.next.clone(),
+                short_digests(&update.dependency.current),
+                short_digests(&update.next),
             ];
             if show_manifest {
                 row.push(manifest(update));
@@ -284,4 +302,27 @@ fn buffer_text(backend: &TestBackend, color: bool) -> String {
         lines.pop();
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_digests;
+
+    #[test]
+    fn shortens_only_full_length_hex_digests() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let digest = "89abcdef".repeat(8);
+        assert_eq!(
+            short_digests(&format!("{sha} # v4.1.0")),
+            "0123456 # v4.1.0"
+        );
+        assert_eq!(
+            short_digests(&format!("1.27.3@sha256:{digest}")),
+            "1.27.3@sha256:89abcde"
+        );
+        assert_eq!(
+            short_digests("1.27.3@sha256:abc123"),
+            "1.27.3@sha256:abc123"
+        );
+    }
 }
