@@ -129,9 +129,8 @@ By default, `1.2.3` allows only `1.2.3` in npm, Composer, and Python. Use a mode
 
 ### The run fails on a private package
 
-phaze can't sign in to registries yet. Skip those packages with `--exclude '@your-scope/*'`. If the
-run used `-w`, check `git diff`, because ecosystems checked before the failure have already been
-updated.
+phaze can't sign in to registries yet, so skip those packages with `--exclude '@your-scope/*'`. A
+failed lookup leaves your files unchanged, even with `-w`.
 
 ### An image or action is skipped
 

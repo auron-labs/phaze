@@ -18,7 +18,6 @@ const FALLBACK_WIDTH: u32 = 100;
 enum Step {
     Queued,
     Checking { done: usize, total: usize },
-    Writing,
     Done,
 }
 
@@ -71,10 +70,6 @@ impl Progress {
         {
             *done += 1;
         }
-    }
-
-    pub fn writing(&self, id: &str) {
-        self.set(id, Step::Writing);
     }
 
     pub fn done(&self, id: &str) {
@@ -174,7 +169,7 @@ fn render(ui: &mut Context, state: &State, spinner: &SpinnerState) {
                 Step::Queued => {
                     ui.text("·").dim();
                 }
-                Step::Checking { .. } | Step::Writing => {
+                Step::Checking { .. } => {
                     ui.spinner(spinner);
                 }
             }
@@ -182,7 +177,6 @@ fn render(ui: &mut Context, state: &State, spinner: &SpinnerState) {
             match manager.step {
                 Step::Queued => ui.text("waiting").dim(),
                 Step::Checking { done, total } => ui.text(format!("checking {done}/{total}")),
-                Step::Writing => ui.text("writing updates"),
                 Step::Done => ui.text("done").dim(),
             };
         });

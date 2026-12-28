@@ -208,7 +208,7 @@ impl Ecosystem for Docker {
             .collect();
         let output = phaze_yaml::replace_ranges(&text, edits);
         if output != text {
-            phaze_yaml::write_atomic(manifest, &output)
+            phaze_yaml::write_atomic(manifest, output.as_bytes())
                 .map_err(|e| error(format!("writing {}", manifest.display()), e))?;
         }
         Ok(())

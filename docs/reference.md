@@ -154,8 +154,10 @@ Package manager output goes to stderr.
 | 1 | There are updates and `--fail-on-outdated` is set |
 | 2 | Something failed: an argument, a file, a registry, or the package manager |
 
-phaze checks and writes one ecosystem at a time, in the order listed under `--ecosystem`. If a later
-one fails, the earlier files have already been written.
+`--write` is all or nothing. phaze checks every ecosystem before it writes anything, and if a write
+fails it restores the files it had already changed. This doesn't cover `--install`: if the package
+manager fails, the updated files stay in place. Stopping phaze while it writes can leave some files
+updated.
 
 ## Environment variables
 

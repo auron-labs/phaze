@@ -99,11 +99,11 @@ pub fn replace_ranges(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Str
 }
 
 /// Atomically replace a manifest, following symlinks and keeping its permissions.
-pub fn write_atomic(manifest: &Path, output: &str) -> io::Result<()> {
+pub fn write_atomic(manifest: &Path, output: &[u8]) -> io::Result<()> {
     let target = fs::canonicalize(manifest)?;
     let permissions = fs::metadata(&target)?.permissions();
     let mut temporary = tempfile::NamedTempFile::new_in(target.parent().unwrap_or(Path::new(".")))?;
-    temporary.write_all(output.as_bytes())?;
+    temporary.write_all(output)?;
     temporary.as_file().set_permissions(permissions)?;
     temporary.as_file().sync_all()?;
     temporary.persist(target).map_err(|failure| failure.error)?;

@@ -179,8 +179,9 @@ async fn run(args: Args) -> Result<bool> {
         .iter()
         .map(|s| Filter::parse(s))
         .collect::<Result<_>>()?;
-    let selected: Vec<_> = ecosystems
+    let selected: Vec<&dyn Ecosystem> = ecosystems
         .iter()
+        .map(AsRef::as_ref)
         .filter(|ecosystem| {
             args.ecosystem.is_empty() || args.ecosystem.iter().any(|id| id == ecosystem.id())
         })
@@ -194,7 +195,7 @@ async fn run(args: Args) -> Result<bool> {
     };
     let mut checked = 0;
     let mut found = Vec::new();
-    for ecosystem in &selected {
+    for &ecosystem in &selected {
         let dependencies = ecosystem.detect(&directory, args.recursive).await?;
         if !dependencies.is_empty() {
             progress.found(ecosystem.id());
@@ -246,23 +247,13 @@ async fn run(args: Args) -> Result<bool> {
             (&a.dependency.manifest, &a.dependency.name)
                 .cmp(&(&b.dependency.manifest, &b.dependency.name))
         });
-        if args.write {
-            progress.writing(ecosystem.id());
-            let mut manifests: BTreeMap<&Path, Vec<Update>> = BTreeMap::new();
-            for update in &updates {
-                manifests
-                    .entry(&update.dependency.manifest)
-                    .or_default()
-                    .push(update.clone());
-            }
-            for (manifest, updates) in &manifests {
-                ecosystem.apply(manifest, updates).await?;
-            }
-        }
         progress.done(ecosystem.id());
         results.push((ecosystem, updates));
     }
     drop(live);
+    if args.write {
+        write_updates(&results).await?;
+    }
     for skip in &skipped {
         eprintln!("phaze: skipped {skip}");
     }
@@ -318,6 +309,36 @@ async fn run(args: Args) -> Result<bool> {
         }
     }
     Ok(args.fail_on_outdated && !all_updates.is_empty())
+}
+
+/// Write every manifest, or restore the ones already written if any write fails.
+async fn write_updates(results: &[(&dyn Ecosystem, Vec<Update>)]) -> Result<()> {
+    let mut writes = Vec::new();
+    for &(ecosystem, ref updates) in results {
+        let mut manifests: BTreeMap<&Path, Vec<Update>> = BTreeMap::new();
+        for update in updates {
+            manifests
+                .entry(&update.dependency.manifest)
+                .or_default()
+                .push(update.clone());
+        }
+        for (manifest, updates) in manifests {
+            let original =
+                fs::read(manifest).with_context(|| format!("reading {}", manifest.display()))?;
+            writes.push((ecosystem, manifest, updates, original));
+        }
+    }
+    for (index, (ecosystem, manifest, updates, _)) in writes.iter().enumerate() {
+        if let Err(error) = ecosystem.apply(manifest, updates).await {
+            for (_, written, _, original) in &writes[..index] {
+                if let Err(restore) = phaze_yaml::write_atomic(written, original) {
+                    eprintln!("phaze: could not restore {}: {restore}", written.display());
+                }
+            }
+            return Err(error.into());
+        }
+    }
+    Ok(())
 }
 
 fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {

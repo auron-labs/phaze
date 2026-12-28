@@ -253,7 +253,7 @@ impl Ecosystem for Actions {
         }
         let output = replace_ranges(&text, edits);
         if output != text {
-            write_atomic(manifest, &output)
+            write_atomic(manifest, output.as_bytes())
                 .map_err(|e| error(format!("writing {}", manifest.display()), e))?;
         }
         Ok(())

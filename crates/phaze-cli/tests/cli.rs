@@ -250,3 +250,71 @@ async fn failures_are_reported_to_the_environment_dsn() {
     assert_eq!(requests.len(), 1);
     assert!(String::from_utf8_lossy(&requests[0].body).contains("opening "));
 }
+
+async fn react_registry() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(path("/react"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"dist-tags":{"latest":"2.0.0"},"versions":{"1.0.0":{},"2.0.0":{}}}),
+        ))
+        .mount(&server)
+        .await;
+    server
+}
+
+const REACT_MANIFEST: &str = "{\"dependencies\":{\"react\":\"^1.0.0\"}}\n";
+
+#[tokio::test]
+async fn a_failed_lookup_writes_nothing() {
+    let server = react_registry().await;
+    let directory = tempfile::tempdir().expect("fixture");
+    let npm = directory.path().join("package.json");
+    fs::write(&npm, REACT_MANIFEST).expect("npm fixture");
+    // Composer is checked after npm, and its package is unknown to the registry.
+    fs::write(
+        directory.path().join("composer.json"),
+        "{\"require\":{\"vendor/missing\":\"^1.0\"}}\n",
+    )
+    .expect("Composer fixture");
+    command()
+        .env("npm_config_registry", server.uri())
+        .env("PHAZE_PACKAGIST_URL", server.uri())
+        .args(["major", "-w", "--cwd"])
+        .arg(directory.path())
+        .assert()
+        .code(2);
+    assert_eq!(
+        fs::read_to_string(&npm).expect("npm manifest"),
+        REACT_MANIFEST
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failed_write_restores_earlier_manifests() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = react_registry().await;
+    let directory = tempfile::tempdir().expect("fixture");
+    let manifests = ["a", "b"].map(|name| {
+        let project = directory.path().join(name);
+        fs::create_dir(&project).expect("project directory");
+        fs::write(project.join("package.json"), REACT_MANIFEST).expect("npm fixture");
+        project.join("package.json")
+    });
+    let locked = directory.path().join("b");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("lock directory");
+    let assert = command()
+        .env("npm_config_registry", server.uri())
+        .args(["major", "-rw", "--cwd"])
+        .arg(directory.path())
+        .assert();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("unlock directory");
+    assert.code(2);
+    for manifest in manifests {
+        assert_eq!(
+            fs::read_to_string(manifest).expect("npm manifest"),
+            REACT_MANIFEST
+        );
+    }
+}
