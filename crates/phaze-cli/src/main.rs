@@ -12,7 +12,6 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use clap::{Parser, ValueEnum};
 use futures::{StreamExt, TryStreamExt, stream};
 use globset::{Glob, GlobMatcher};
 use phaze_actions::Actions;
@@ -24,6 +23,7 @@ use phaze_go::Go;
 use phaze_npm::Npm;
 use phaze_python::Python;
 use regex::Regex;
+use usage_rs::{Cli, ValueEnum};
 
 mod ui;
 use ui::{Live, Progress};
@@ -52,46 +52,57 @@ impl From<CliMode> for Mode {
     }
 }
 
-#[derive(Debug, Parser)]
-#[command(
-    name = "phaze",
+#[derive(Debug, Cli)]
+#[usage(
+    bin = "phaze",
     version,
-    about = "Check and update project dependencies"
+    unknown_flags = "error",
+    args_override_self = false
 )]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "each bool is an independent command-line flag"
 )]
+/// Check and update project dependencies
 struct Args {
-    #[arg(value_enum, default_value = "default")]
+    /// How far a version may move.
+    #[usage(value_enum, default = "default")]
     mode: CliMode,
-    #[arg(short, long)]
+    /// Write the updates to your files.
+    #[usage(short, long)]
     write: bool,
     /// Pin to exact versions; images and actions also get their digest or commit SHA.
-    #[arg(long)]
+    #[usage(long)]
     pin: bool,
-    #[arg(short, long)]
+    /// Include nested projects.
+    #[usage(short, long)]
     recursive: bool,
-    /// Comma-separated package name globs or /regex/ patterns.
-    #[arg(long, value_delimiter = ',')]
+    /// Check only packages whose name matches these comma-separated globs or /regex/ patterns.
+    #[usage(long, delimiter = ',', value_name = "PATTERNS")]
     include: Vec<String>,
-    /// Comma-separated package name globs or /regex/ patterns.
-    #[arg(long, value_delimiter = ',')]
+    /// Skip packages whose name matches these comma-separated globs or /regex/ patterns.
+    #[usage(long, delimiter = ',', value_name = "PATTERNS")]
     exclude: Vec<String>,
-    #[arg(long, default_value = ".")]
+    /// Check this directory instead of the current one.
+    #[usage(long, default = ".", value_name = "DIR")]
     cwd: PathBuf,
-    #[arg(long)]
+    /// Check production and optional dependencies.
+    #[usage(long)]
     prod: bool,
-    #[arg(long)]
+    /// Check development dependencies.
+    #[usage(long)]
     dev: bool,
-    #[arg(long)]
+    /// Print the updates as JSON.
+    #[usage(long)]
     json: bool,
-    #[arg(long, requires = "write")]
+    /// Run the package manager after writing.
+    #[usage(long, requires("write"))]
     install: bool,
-    #[arg(long)]
+    /// Exit with code 1 when there are updates, including ones just written.
+    #[usage(long)]
     fail_on_outdated: bool,
-    /// Restrict checks to named ecosystems (comma separated).
-    #[arg(long, value_delimiter = ',')]
+    /// Check only these comma-separated ecosystems.
+    #[usage(long, delimiter = ',', value_name = "IDS")]
     ecosystem: Vec<String>,
 }
 

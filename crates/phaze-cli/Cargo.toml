@@ -14,7 +14,6 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
-clap.workspace = true
 futures.workspace = true
 globset.workspace = true
 phaze-actions.workspace = true
@@ -31,6 +30,7 @@ sentry.workspace = true
 serde_json.workspace = true
 superlighttui.workspace = true
 tokio.workspace = true
+usage-rs.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true

@@ -35,7 +35,7 @@ phaze is inspired by [taze](https://github.com/antfu-collective/taze).
 The repository is private, so you need a GitHub account with access to it.
 
 Until the first [release](https://github.com/auron-labs/phaze/releases) is published, build phaze
-from source. You need Rust 1.88 or newer and an SSH key on your GitHub account:
+from source. You need Rust 1.91 or newer and an SSH key on your GitHub account:
 
 ```sh
 cargo install --locked --git ssh://git@github.com/auron-labs/phaze phaze-cli

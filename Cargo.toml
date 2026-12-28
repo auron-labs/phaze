@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.91"
 repository = "https://github.com/auron-labs/phaze"
 license = "MIT"
 publish = false
@@ -14,7 +14,6 @@ publish = false
 anyhow = "1"
 assert_cmd = "2"
 async-trait = "0.1"
-clap = { version = "4", features = ["derive"] }
 futures = "0.3"
 globset = "0.4"
 phaze-actions = { path = "crates/phaze-actions" }
@@ -36,6 +35,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 toml_edit = "0.23"
+usage-rs = "7"
 walkdir = "2"
 wiremock = "0.6"
 
