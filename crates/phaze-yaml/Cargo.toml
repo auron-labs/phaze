@@ -1,10 +1,12 @@
 [package]
 name = "phaze-yaml"
-description = "Locate and edit YAML scalars without reformatting"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 rust-version.workspace = true
+description = "Locate and edit YAML scalars without reformatting"
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
 saphyr-parser.workspace = true

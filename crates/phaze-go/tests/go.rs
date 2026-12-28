@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "fixture helpers fail the test by panicking"
+)]
+
 use std::{fs, path::Path};
 
 use phaze_core::{Dependency, DependencyKind, Ecosystem, Mode, Release};
@@ -65,8 +70,14 @@ fn manifest_round_trip_and_skips() {
             .replace("mod v1.0.0 // retain", "mod v1.4.0 // retain")
     );
     assert_eq!(excluded(MANIFEST, "golang.org/x/text"), ["v0.3.8"]);
-    assert!(parse_manifest(Path::new("go.mod"), "").is_empty());
-    assert!(parse_manifest(Path::new("go.mod"), "require (\n\tbad\n").is_empty());
+    assert_eq!(
+        parse_manifest(Path::new("go.mod"), ""),
+        [] as [phaze_core::Dependency; 0]
+    );
+    assert_eq!(
+        parse_manifest(Path::new("go.mod"), "require (\n\tbad\n"),
+        [] as [phaze_core::Dependency; 0]
+    );
 }
 
 #[test]
@@ -194,7 +205,10 @@ async fn proxy_resolution_detection_and_write() {
     .expect("client");
     let deps = go.detect(directory.path(), true).await.expect("detect");
     assert_eq!(deps.len(), 2);
-    assert!(go.detect(&nested, false).await.expect("nested").is_empty());
+    assert_eq!(
+        go.detect(&nested, false).await.expect("nested"),
+        [] as [phaze_core::Dependency; 0]
+    );
     let toml = deps
         .iter()
         .find(|dep| dep.name == "github.com/BurntSushi/toml")
@@ -211,7 +225,10 @@ async fn proxy_resolution_detection_and_write() {
         .iter()
         .find(|dep| dep.name == "git.corp.example/private")
         .expect("private");
-    assert!(go.resolve(private).await.expect("private").is_empty());
+    assert_eq!(
+        go.resolve(private).await.expect("private"),
+        [] as [phaze_core::Release; 0]
+    );
     let update = go.update(toml, &releases, Mode::Major).expect("update");
     assert_eq!(update.next, "v1.3.0");
     go.apply(&manifest, std::slice::from_ref(&update))
@@ -265,12 +282,15 @@ async fn proxy_resolution_detection_and_write() {
         .expect_err("missing")
         .to_string();
     assert!(message.contains("404"), "{message}");
-    assert!(!fallback.resolve(toml).await.expect("fallback").is_empty());
+    assert_ne!(
+        fallback.resolve(toml).await.expect("fallback"),
+        [] as [phaze_core::Release; 0]
+    );
     let secret = server.uri().replace("http://", "http://user:hunter2@");
     for proxy in [
         secret.clone(),
         format!("http://user:hunter2@127.0.0.1:1|{secret}"),
-        "http://user:hunter2@127.0.0.1:1".to_owned(),
+        "http://user:hunter2@127.0.0.1:1".to_owned(), // betterleaks:allow (fake credential for the redaction test)
     ] {
         let credentialed = Go::new(&proxy, "").expect("client");
         let message = credentialed

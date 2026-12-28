@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use saphyr_parser::ScanError;
 
+#[expect(clippy::expect_used, reason = "the pattern is a constant")]
 static JINJA: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\{\{.*?\}\}|\{%.*?%\}|\{#.*?#\}").expect("valid Jinja pattern")
 });

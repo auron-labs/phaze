@@ -1,50 +1,81 @@
 [workspace]
-members = ["crates/*"]
 resolver = "3"
+members = ["crates/*"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-license = "MIT"
 repository = "https://github.com/auron-labs/phaze"
+license = "MIT"
+publish = false
 
 [workspace.dependencies]
-phaze-core = { path = "crates/phaze-core" }
-phaze-npm = { path = "crates/phaze-npm" }
-phaze-cargo = { path = "crates/phaze-cargo" }
-phaze-go = { path = "crates/phaze-go" }
-phaze-docker = { path = "crates/phaze-docker" }
-phaze-actions = { path = "crates/phaze-actions" }
-phaze-yaml = { path = "crates/phaze-yaml" }
-saphyr-parser = "0.4"
-toml_edit = "0.23"
+anyhow = "1"
+assert_cmd = "2"
 async-trait = "0.1"
-thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+globset = "0.4"
+phaze-actions = { path = "crates/phaze-actions" }
+phaze-cargo = { path = "crates/phaze-cargo" }
+phaze-core = { path = "crates/phaze-core" }
+phaze-docker = { path = "crates/phaze-docker" }
+phaze-go = { path = "crates/phaze-go" }
+phaze-npm = { path = "crates/phaze-npm" }
+phaze-yaml = { path = "crates/phaze-yaml" }
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+saphyr-parser = "0.4"
 semver = { version = "1", features = ["serde"] }
+sentry = { version = "0.49", default-features = false, features = ["backtrace", "contexts", "panic", "rustls", "ureq"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-futures = "0.3"
-walkdir = "2"
-clap = { version = "4", features = ["derive"] }
-anyhow = "1"
-regex = "1"
-globset = "0.4"
-tempfile = "3"
-wiremock = "0.6"
-assert_cmd = "2"
 superlighttui = "0.26"
-
-[workspace.lints.rust]
-unsafe_code = "forbid"
-missing_debug_implementations = "warn"
-rust_2018_idioms = { level = "warn", priority = -1 }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
+toml_edit = "0.23"
+walkdir = "2"
+wiremock = "0.6"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
-unwrap_used = "warn"
 dbg_macro = "warn"
+pedantic = { level = "warn", priority = -1 }
 todo = "warn"
 undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+
+# Panic safety: handle errors instead of crashing.
+expect_used = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+
+# Lints are fixed, not silenced.
+allow_attributes = "deny"
+
+# No debug leftovers or unfinished code.
+print_stderr = "deny"
+print_stdout = "deny"
+unimplemented = "deny"
+
+# Holding a lock across an await deadlocks.
+await_holding_lock = "deny"
+
+# Return errors to the caller instead of exiting.
+exit = "deny"
+
+# Pedantic lints that are too noisy to enforce.
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unsafe_code = "forbid"

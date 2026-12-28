@@ -228,3 +228,25 @@ async fn pin_writes_exact_versions_and_is_idempotent() {
         .clone();
     assert_eq!(String::from_utf8(output).expect("UTF-8"), "[]\n");
 }
+
+#[tokio::test]
+async fn failures_are_reported_to_the_environment_dsn() {
+    let server = MockServer::start().await;
+    Mock::given(path("/api/1/envelope/"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().expect("fixture directory");
+    command()
+        .env(
+            "PHAZE_SENTRY_DSN",
+            format!("http://key@{}/1", server.address()),
+        )
+        .arg("--cwd")
+        .arg(dir.path().join("missing"))
+        .assert()
+        .code(2);
+    let requests = server.received_requests().await.expect("recorded requests");
+    assert_eq!(requests.len(), 1);
+    assert!(String::from_utf8_lossy(&requests[0].body).contains("opening "));
+}

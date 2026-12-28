@@ -166,6 +166,7 @@ fn requirements_use_the_last_primary_index_unless_indexes_are_disabled() {
 
 #[test]
 fn pyproject_sections_preserve_source_formatting() {
+    use DependencyKind::{Dev, Optional, Prod};
     let path = Path::new("pyproject.toml");
     let source = r#"[project]
 dependencies = [
@@ -191,7 +192,6 @@ legacy = "1.4"
 pytest = "^7"
 "#;
     let dependencies = parse_manifest(path, source).expect("valid manifest");
-    use DependencyKind::{Dev, Optional, Prod};
     assert_eq!(
         dependencies
             .iter()
@@ -291,10 +291,9 @@ fn requirements_bom_utf8_keeps_the_first_line_and_bom() {
         source.replace("1.2", "2.0"),
     );
     let alternate = "\u{feff}--index-url https://packages.example.com/simple\ndemo>=1.2";
-    assert!(
-        parse_manifest(path, alternate)
-            .expect("requirements")
-            .is_empty()
+    assert_eq!(
+        parse_manifest(path, alternate).expect("requirements"),
+        [] as [phaze_core::Dependency; 0]
     );
 }
 

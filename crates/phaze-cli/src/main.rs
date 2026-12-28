@@ -1,6 +1,12 @@
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "printing is the command's interface"
+)]
+
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    env, fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -51,6 +57,10 @@ impl From<CliMode> for Mode {
     name = "phaze",
     version,
     about = "Check and update project dependencies"
+)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each bool is an independent command-line flag"
 )]
 struct Args {
     #[arg(value_enum, default_value = "default")]
@@ -112,8 +122,25 @@ impl Filter {
     }
 }
 
+fn main() -> ExitCode {
+    // Initialised before the runtime starts so its worker threads share the client.
+    let _sentry = error_reporting();
+    execute()
+}
+
+fn error_reporting() -> Option<sentry::ClientInitGuard> {
+    let dsn = env::var("PHAZE_SENTRY_DSN")
+        .or_else(|_| env::var("SENTRY_DSN"))
+        .ok()?
+        .parse()
+        .ok()?;
+    let mut options = sentry::ClientOptions::default().maybe_release(sentry::release_name!());
+    options.dsn = Some(dsn);
+    Some(sentry::init(options))
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn execute() -> ExitCode {
     match run(Args::parse()).await {
         Ok(outdated) => {
             if outdated {
@@ -123,6 +150,7 @@ async fn main() -> ExitCode {
             }
         }
         Err(error) => {
+            sentry::capture_error(AsRef::<dyn std::error::Error>::as_ref(&error));
             eprintln!("phaze: {error:#}");
             ExitCode::from(2)
         }

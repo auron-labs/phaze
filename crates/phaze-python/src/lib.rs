@@ -120,11 +120,11 @@ impl Ecosystem for Python {
             .filter_entry(|entry| {
                 entry.depth() == 0
                     || !entry.file_type().is_dir()
-                    || (!(entry.file_name().to_string_lossy().starts_with('.')
+                    || !(entry.file_name().to_string_lossy().starts_with('.')
                         || ["node_modules", "vendor", "target", "__pycache__"]
                             .iter()
-                            .any(|name| entry.file_name() == *name))
-                        && !entry.path().join("pyvenv.cfg").is_file())
+                            .any(|name| entry.file_name() == *name)
+                        || entry.path().join("pyvenv.cfg").is_file())
             })
         {
             let candidate = candidate.map_err(|e| error("walking Python projects", e))?;

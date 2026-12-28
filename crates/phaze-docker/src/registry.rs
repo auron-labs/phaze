@@ -15,6 +15,7 @@ const MANIFEST_TYPES: &str = "application/vnd.oci.image.index.v1+json, \
     application/vnd.oci.image.manifest.v1+json, \
     application/vnd.docker.distribution.manifest.v2+json";
 
+#[expect(clippy::expect_used, reason = "the pattern is a constant")]
 static AUTH_PARAM: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(\w+)="([^"]*)""#).expect("valid challenge pattern"));
 

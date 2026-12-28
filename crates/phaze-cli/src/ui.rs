@@ -4,7 +4,7 @@ use std::{
     io::{self, IsTerminal, Write},
     path::Path,
     process,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread::JoinHandle,
     time::Duration,
 };
@@ -41,9 +41,7 @@ pub struct Progress(Arc<Mutex<State>>);
 
 impl Progress {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn detecting(&self) {
@@ -109,7 +107,7 @@ impl Live {
         let config = RunConfig::default()
             .mouse_mode(MouseMode::Off)
             .tick_rate(Duration::from_millis(80));
-        let height = rows as u32 + 1;
+        let height = u32::try_from(rows).unwrap_or(u32::MAX).saturating_add(1);
         let thread = std::thread::spawn(move || {
             let mut frames = 0;
             let result = slt::run_inline_with(height, config, |ui| {
@@ -249,7 +247,10 @@ pub fn updates_table(id: &str, updates: &[Update], root: &Path, color: bool) -> 
     let title = format!("{id} · {} update(s)", updates.len());
     let width =
         slt::crossterm::terminal::size().map_or(FALLBACK_WIDTH, |(columns, _)| u32::from(columns));
-    let mut backend = TestBackend::new(width, updates.len() as u32 + 4);
+    let height = u32::try_from(updates.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(4);
+    let mut backend = TestBackend::new(width, height);
     backend.render(|ui| {
         ui.text(title.as_str()).bold();
         let diffs = diffs.clone();

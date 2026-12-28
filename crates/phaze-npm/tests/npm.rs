@@ -52,10 +52,9 @@ fn round_trip_and_skipped_specs() {
     );
     assert!(parse_manifest(Path::new("package.json"), "bad json").is_err());
     assert!(rewrite_manifest("bad json", &[]).is_err());
-    assert!(
-        parse_manifest(Path::new("package.json"), "{}")
-            .expect("empty manifest")
-            .is_empty()
+    assert_eq!(
+        parse_manifest(Path::new("package.json"), "{}").expect("empty manifest"),
+        [] as [phaze_core::Dependency; 0]
     );
 }
 
@@ -125,14 +124,14 @@ async fn registry_discovery_write_and_errors() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"versions":{}})))
         .mount(&server)
         .await;
-    assert!(
+    assert_eq!(
         npm.resolve(&Dependency {
             name: "empty".into(),
             ..missing
         })
         .await
-        .expect("empty metadata")
-        .is_empty()
+        .expect("empty metadata"),
+        [] as [phaze_core::Release; 0]
     );
 }
 

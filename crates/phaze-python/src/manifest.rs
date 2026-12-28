@@ -14,9 +14,11 @@ use crate::version::{
     CONSTRAINT_GUARD_SEPARATOR, CONSTRAINT_SEPARATOR, Constraint, Dialect, split_guard,
 };
 
+#[expect(clippy::expect_used, reason = "the pattern is a constant")]
 static NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?\z").expect("package name")
 });
+#[expect(clippy::expect_used, reason = "the pattern is a constant")]
 static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| {
     let name = r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?";
     Regex::new(&format!(
@@ -24,6 +26,7 @@ static REQUIREMENT: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .expect("requirement")
 });
+#[expect(clippy::expect_used, reason = "the pattern is a constant")]
 static NAME_SEPARATOR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[-_.]+").expect("package name separator"));
 
@@ -39,7 +42,11 @@ pub(crate) fn is_manifest(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            name == "pyproject.toml" || (name.starts_with("requirements") && name.ends_with(".txt"))
+            name == "pyproject.toml"
+                || (name.starts_with("requirements")
+                    && Path::new(name)
+                        .extension()
+                        .is_some_and(|extension| extension == "txt"))
         })
 }
 
@@ -68,13 +75,15 @@ impl Encoding {
     }
 }
 
+type ReadCodeUnit = fn([u8; 2]) -> u16;
+
 pub(crate) fn read_text(
     path: &Path,
     manifest: &Path,
 ) -> Result<(String, Encoding), EcosystemError> {
     let context = || format!("reading {}", manifest.display());
     let bytes = fs::read(path).map_err(|e| error(context(), e))?;
-    let (encoding, read_unit): (_, fn([u8; 2]) -> u16) = match bytes.as_slice() {
+    let (encoding, read_unit): (_, ReadCodeUnit) = match bytes.as_slice() {
         [0xff, 0xfe, ..] if !is_pyproject(manifest) => (Encoding::Utf16Le, u16::from_le_bytes),
         [0xfe, 0xff, ..] if !is_pyproject(manifest) => (Encoding::Utf16Be, u16::from_be_bytes),
         _ => {
@@ -334,7 +343,7 @@ fn table<'a>(root: &'a Item, keys: &[&str]) -> Option<&'a dyn TableLike> {
 
 fn shared_dependencies(
     project: Vec<Entry>,
-    project_names: BTreeMap<String, usize>,
+    project_names: &BTreeMap<String, usize>,
     poetry: Option<&dyn TableLike>,
     path: &Path,
     text: &str,
@@ -434,7 +443,7 @@ fn pyproject(path: &Path, text: &str) -> Result<Vec<Entry>, EcosystemError> {
     }
     let mut entries = shared_dependencies(
         project,
-        project_names,
+        &project_names,
         table(root, &["tool", "poetry", "dependencies"]),
         path,
         text,

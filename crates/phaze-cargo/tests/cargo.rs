@@ -74,10 +74,9 @@ fn sparse_paths_and_manifest_round_trip() {
     );
     assert!(parse_manifest(Path::new("Cargo.toml"), "[").is_err());
     assert!(rewrite_manifest("[", &[]).is_err());
-    assert!(
-        parse_manifest(Path::new("Cargo.toml"), "")
-            .expect("empty")
-            .is_empty()
+    assert_eq!(
+        parse_manifest(Path::new("Cargo.toml"), "").expect("empty"),
+        [] as [phaze_core::Dependency; 0]
     );
 }
 
@@ -202,7 +201,10 @@ fn independent_install_roots_and_workspace_deduplication() {
             directory.path().join("workspace/unlisted"),
         ]
     );
-    assert!(cargo.install_roots(directory.path(), &[]).is_empty());
+    assert_eq!(
+        cargo.install_roots(directory.path(), &[]),
+        [] as [std::path::PathBuf; 0]
+    );
 }
 
 #[tokio::test]
@@ -302,14 +304,14 @@ async fn mock_sparse_registry_discovery_write_and_failure() {
         .respond_with(ResponseTemplate::new(200).set_body_string(""))
         .mount(&server)
         .await;
-    assert!(
+    assert_eq!(
         cargo
             .resolve(&Dependency {
                 name: "empty".into(),
                 ..dep
             })
             .await
-            .expect("empty index")
-            .is_empty()
+            .expect("empty index"),
+        [] as [phaze_core::Release; 0]
     );
 }

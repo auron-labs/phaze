@@ -144,12 +144,12 @@ async fn empty_malformed_missing_and_http_errors() {
     }
     let composer = Composer::new(&server.uri()).expect("client");
     let directory = tempfile::tempdir().expect("directory");
-    assert!(
+    assert_eq!(
         composer
             .detect(directory.path(), true)
             .await
-            .expect("empty")
-            .is_empty()
+            .expect("empty"),
+        [] as [phaze_core::Dependency; 0]
     );
     let manifest = directory.path().join("composer.json");
     fs::write(&manifest, "broken").expect("manifest");
@@ -164,7 +164,10 @@ async fn empty_malformed_missing_and_http_errors() {
         };
         let result = composer.resolve(&dep).await;
         if name == "empty/pkg" {
-            assert!(result.expect("empty metadata").is_empty());
+            assert_eq!(
+                result.expect("empty metadata"),
+                [] as [phaze_core::Release; 0]
+            );
         } else {
             assert!(result.expect_err("error").to_string().contains(name));
         }

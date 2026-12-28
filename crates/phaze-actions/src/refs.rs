@@ -64,6 +64,7 @@ pub(crate) struct Tag {
     pub version: Version,
 }
 
+#[expect(clippy::expect_used, reason = "the pattern is a constant")]
 static TAG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(v?)(\d+(?:\.\d+){0,2})(-[0-9A-Za-z.-]+)?$").expect("static tag pattern")
 });

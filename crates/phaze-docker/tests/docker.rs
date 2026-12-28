@@ -1,3 +1,8 @@
+#![expect(
+    clippy::expect_used,
+    reason = "fixture helpers fail the test by panicking"
+)]
+
 use std::fs;
 use std::path::Path;
 

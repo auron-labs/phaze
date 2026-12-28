@@ -738,7 +738,7 @@ mod tests {
         assert_eq!(expanded[1]["name"], "a/b");
         assert!(expanded[1].get("description").is_none());
         assert_eq!(expanded[2]["dist"]["url"], "b");
-        assert!(expand_versions(&[]).is_empty());
+        assert_eq!(expand_versions(&[]), [] as [serde_json::Value; 0]);
         for (input, expected) in [
             ("v1.2.3", "1.2.3"),
             ("V1.2.3", "1.2.3"),
@@ -889,7 +889,10 @@ mod tests {
     #[test]
     fn recursive_install_groups_packages_by_changed_manifest() {
         let composer = Composer::new("http://localhost").expect("client");
-        assert!(composer.install_roots(Path::new("root"), &[]).is_empty());
+        assert_eq!(
+            composer.install_roots(Path::new("root"), &[]),
+            [] as [std::path::PathBuf; 0]
+        );
         let updates: Vec<_> = [
             ("root/composer.json", "a/b"),
             ("root/child/composer.json", "c/d"),

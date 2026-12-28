@@ -1,0 +1,7 @@
+ls:
+  .rs: snake_case
+
+ignore:
+  - .git
+  - dist
+  - target

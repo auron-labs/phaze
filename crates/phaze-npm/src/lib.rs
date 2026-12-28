@@ -537,7 +537,7 @@ mod atomic_tests {
             "updated"
         );
         atomic_write(&manifest, b"").expect("empty replacement");
-        assert!(fs::read(&manifest).expect("empty manifest").is_empty());
+        assert_eq!(fs::read(&manifest).expect("empty manifest"), [] as [u8; 0]);
     }
 }
 
