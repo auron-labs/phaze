@@ -11,9 +11,13 @@ use std::{env, fs};
 
 use async_trait::async_trait;
 use pep440_rs::Version;
-use phaze_core::{Dependency, Ecosystem, EcosystemError, Mode, Release, Update};
+use phaze_core::{
+    Dependency, Ecosystem, EcosystemError, Mode, Release, Update, latest_kept, publish_time,
+    published_by,
+};
 use reqwest::Client;
 use serde::Deserialize;
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
 
@@ -37,6 +41,7 @@ pub struct Python {
     registry: String,
     client: Client,
     permits: Semaphore,
+    published_before: Option<OffsetDateTime>,
 }
 
 impl Python {
@@ -50,6 +55,7 @@ impl Python {
                 .build()
                 .map_err(|e| error("creating Python HTTP client", e))?,
             permits: Semaphore::new(16),
+            published_before: None,
         })
     }
 
@@ -74,6 +80,7 @@ struct ProjectInfo {
 struct Distribution {
     #[serde(default)]
     yanked: bool,
+    upload_time_iso_8601: Option<String>,
 }
 
 fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) -> Option<Update> {
@@ -89,6 +96,11 @@ fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) 
 impl Ecosystem for Python {
     fn id(&self) -> &'static str {
         "python"
+    }
+
+    fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
+        self.published_before = Some(cutoff);
+        true
     }
 
     fn install_command(
@@ -163,18 +175,36 @@ impl Ecosystem for Python {
             .json::<Project>()
             .await
             .map_err(|e| error(format!("decoding PyPI metadata for {}", dependency.name), e))?;
-        let latest = project.info.version.parse::<Version>().ok();
-        Ok(project
+        let releases: Vec<_> = project
             .releases
             .into_iter()
             .filter_map(|(raw, files)| {
                 if !files.iter().any(|file| !file.yanked) {
                     return None;
                 }
-                let version: Version = raw.parse().ok()?;
+                // Files can be added to a release later, so its first one dates it.
+                let published = files
+                    .iter()
+                    .filter(|file| !file.yanked)
+                    .filter_map(|file| publish_time(file.upload_time_iso_8601.as_deref()?))
+                    .min();
+                Some((raw.parse::<Version>().ok()?, published))
+            })
+            .collect();
+        let tagged = project
+            .info
+            .version
+            .parse::<Version>()
+            .ok()
+            .filter(|tagged| releases.iter().any(|(version, _)| version == tagged));
+        let versions = published_by(&dependency.name, releases, self.published_before)?;
+        let latest = latest_kept(&versions, tagged.as_ref(), |v| !v.any_prerelease());
+        Ok(versions
+            .iter()
+            .filter_map(|version| {
                 Some(Release {
-                    latest: Some(&version) == latest.as_ref(),
-                    version: encode(&version)?,
+                    latest: Some(version) == latest,
+                    version: encode(version)?,
                 })
             })
             .collect())

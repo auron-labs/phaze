@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use async_trait::async_trait;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// A manifest dependency section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,11 +198,61 @@ pub struct EcosystemError {
     pub source: Box<dyn std::error::Error + Send + Sync>,
 }
 
+/// Read a registry's RFC 3339 publish time.
+pub fn publish_time(text: &str) -> Option<OffsetDateTime> {
+    OffsetDateTime::parse(text, &Rfc3339).ok()
+}
+
+/// Keep the releases of `name` published by `cutoff`, or all of them without one.
+///
+/// A release without a time can't be shown to be old enough, so it is dropped. When no release has
+/// one, the registry doesn't provide them, and dropping everything would pass as "up to date".
+pub fn published_by<T>(
+    name: &str,
+    releases: Vec<(T, Option<OffsetDateTime>)>,
+    cutoff: Option<OffsetDateTime>,
+) -> Result<Vec<T>, EcosystemError> {
+    if cutoff.is_some()
+        && !releases.is_empty()
+        && releases.iter().all(|(_, published)| published.is_none())
+    {
+        return Err(EcosystemError {
+            context: format!("checking the age of {name}"),
+            source: "the registry gives no publish dates".into(),
+        });
+    }
+    Ok(releases
+        .into_iter()
+        .filter(|(_, published)| {
+            cutoff.is_none_or(|cutoff| published.is_some_and(|published| published <= cutoff))
+        })
+        .map(|(release, _)| release)
+        .collect())
+}
+
+/// The version a registry tags as latest or, when that one was too new to keep, the highest stable
+/// version below it.
+pub fn latest_kept<'a, V: Ord>(
+    kept: &'a [V],
+    tagged: Option<&V>,
+    stable: impl Fn(&V) -> bool,
+) -> Option<&'a V> {
+    let tagged = tagged?;
+    kept.iter()
+        .filter(|version| *version == tagged || (*version < tagged && stable(version)))
+        .max()
+}
+
 /// Implement this contract in a separate crate for each package ecosystem.
 #[async_trait]
 pub trait Ecosystem: Send + Sync {
     /// Stable ecosystem name used for dispatch and machine-readable output.
     fn id(&self) -> &'static str;
+    /// Ignore releases published after `cutoff` from now on. Returns false, changing nothing, when
+    /// the ecosystem has no publish times to go by.
+    fn require_published_before(&mut self, _cutoff: OffsetDateTime) -> bool {
+        false
+    }
     /// Roots needing independent lock refreshes; most ecosystems install once at the supplied root.
     fn install_roots(&self, root: &Path, _updates: &[Update]) -> Vec<PathBuf> {
         vec![root.to_owned()]

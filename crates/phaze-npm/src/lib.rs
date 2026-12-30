@@ -5,10 +5,12 @@ use std::{env, fs, io::Write, path::Path, time::Duration};
 use async_trait::async_trait;
 use phaze_core::{
     Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update, classify,
+    latest_kept, publish_time, published_by,
 };
 use reqwest::{Client, Url};
 use semver::Version;
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
 
@@ -35,6 +37,7 @@ pub struct Npm {
     registry: String,
     client: Client,
     permits: Semaphore,
+    published_before: Option<OffsetDateTime>,
 }
 
 impl Npm {
@@ -48,6 +51,7 @@ impl Npm {
             registry: registry.trim_end_matches('/').to_owned(),
             client,
             permits: Semaphore::new(16),
+            published_before: None,
         })
     }
 
@@ -255,6 +259,11 @@ impl Ecosystem for Npm {
         "npm"
     }
 
+    fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
+        self.published_before = Some(cutoff);
+        true
+    }
+
     fn install_command(
         &self,
         root: &Path,
@@ -329,10 +338,16 @@ impl Ecosystem for Npm {
             .await
             .map_err(|e| error("acquiring registry permit", e))?;
         let encoded = name.replace('/', "%2f");
+        // Only the full metadata has publish times, and it can be several times larger.
+        let accept = if self.published_before.is_some() {
+            "application/json"
+        } else {
+            "application/vnd.npm.install-v1+json"
+        };
         let metadata: Value = self
             .client
             .get(format!("{}/{encoded}", self.registry))
-            .header("Accept", "application/vnd.npm.install-v1+json")
+            .header("Accept", accept)
             .send()
             .await
             .and_then(reqwest::Response::error_for_status)
@@ -340,10 +355,7 @@ impl Ecosystem for Npm {
             .json()
             .await
             .map_err(|e| error(format!("decoding {name}"), e))?;
-        let latest = metadata
-            .pointer("/dist-tags/latest")
-            .and_then(Value::as_str);
-        Ok(metadata
+        let releases: Vec<_> = metadata
             .get("versions")
             .and_then(Value::as_object)
             .into_iter()
@@ -356,10 +368,26 @@ impl Ecosystem for Npm {
                 {
                     return None;
                 }
-                Some(Release {
-                    version: Version::parse(version).ok()?,
-                    latest: latest == Some(version),
-                })
+                let published = metadata
+                    .get("time")
+                    .and_then(|times| times.get(version))
+                    .and_then(Value::as_str)
+                    .and_then(publish_time);
+                Some((Version::parse(version).ok()?, published))
+            })
+            .collect();
+        let tagged = metadata
+            .pointer("/dist-tags/latest")
+            .and_then(Value::as_str)
+            .and_then(|version| Version::parse(version).ok())
+            .filter(|tagged| releases.iter().any(|(version, _)| version == tagged));
+        let versions = published_by(name, releases, self.published_before)?;
+        let latest = latest_kept(&versions, tagged.as_ref(), |v| v.pre.is_empty()).cloned();
+        Ok(versions
+            .into_iter()
+            .map(|version| Release {
+                latest: Some(&version) == latest.as_ref(),
+                version,
             })
             .collect())
     }

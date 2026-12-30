@@ -11,10 +11,12 @@ use std::{
 use async_trait::async_trait;
 use phaze_core::{
     Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update, classify,
+    publish_time, published_by,
 };
 use reqwest::Client;
 use semver::{Version, VersionReq};
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use toml_edit::{DocumentMut, Item, TableLike};
 use walkdir::WalkDir;
@@ -35,6 +37,7 @@ pub struct Cargo {
     index: String,
     client: Client,
     permits: Semaphore,
+    published_before: Option<OffsetDateTime>,
 }
 
 impl Cargo {
@@ -60,6 +63,7 @@ impl Cargo {
             index: index.trim_end_matches('/').to_owned(),
             client,
             permits: Semaphore::new(16),
+            published_before: None,
         })
     }
 }
@@ -239,6 +243,11 @@ impl Ecosystem for Cargo {
         "cargo"
     }
 
+    fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
+        self.published_before = Some(cutoff);
+        true
+    }
+
     fn install_roots(&self, _root: &Path, updates: &[Update]) -> Vec<PathBuf> {
         let mut roots = Vec::new();
         for update in updates {
@@ -374,12 +383,20 @@ impl Ecosystem for Cargo {
                 .and_then(Value::as_str)
                 .and_then(|version| Version::parse(version).ok())
             {
-                releases.push(Release {
-                    version,
-                    latest: false,
-                });
+                let published = value
+                    .get("pubtime")
+                    .and_then(Value::as_str)
+                    .and_then(publish_time);
+                releases.push((
+                    Release {
+                        version,
+                        latest: false,
+                    },
+                    published,
+                ));
             }
         }
+        let mut releases = published_by(&dependency.name, releases, self.published_before)?;
         let latest = releases
             .iter()
             .filter(|release| release.version.pre.is_empty())

@@ -4,11 +4,13 @@ use std::{env, fs, io::Write, path::Path, process::Command, time::Duration};
 use async_trait::async_trait;
 use phaze_core::{
     Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, classify,
+    publish_time, published_by,
 };
 use regex::Regex;
 use reqwest::Client;
 use semver::{BuildMetadata, Prerelease, Version};
 use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
 
@@ -234,6 +236,7 @@ pub struct Composer {
     repository: String,
     client: Client,
     permits: Semaphore,
+    published_before: Option<OffsetDateTime>,
 }
 
 impl Composer {
@@ -246,6 +249,7 @@ impl Composer {
                 .build()
                 .map_err(|e| error("creating HTTP client", e))?,
             permits: Semaphore::new(16),
+            published_before: None,
         })
     }
 
@@ -326,6 +330,11 @@ fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) 
 impl Ecosystem for Composer {
     fn id(&self) -> &'static str {
         "composer"
+    }
+
+    fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
+        self.published_before = Some(cutoff);
+        true
     }
 
     fn install_roots(&self, _root: &Path, updates: &[Update]) -> Vec<std::path::PathBuf> {
@@ -424,15 +433,21 @@ impl Ecosystem for Composer {
                 }
             })
             .unwrap_or_default();
-        let mut releases: Vec<_> = expanded
+        let releases = expanded
             .iter()
             .filter_map(|entry| {
-                Some(Release {
+                let release = Release {
                     version: parse_version(entry.get("version")?.as_str()?)?,
                     latest: false,
-                })
+                };
+                let published = entry
+                    .get("time")
+                    .and_then(Value::as_str)
+                    .and_then(publish_time);
+                Some((release, published))
             })
             .collect();
+        let mut releases = published_by(name, releases, self.published_before)?;
         let latest = releases
             .iter()
             .filter(|r| r.version.pre.is_empty())

@@ -12,11 +12,14 @@ use std::{
 use async_trait::async_trait;
 use globset::{GlobBuilder, GlobMatcher};
 use phaze_core::{
-    Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, classify,
+    Check, Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, classify,
+    publish_time,
 };
 use regex::Regex;
 use reqwest::{Client, StatusCode, Url};
 use semver::Version;
+use serde_json::Value;
+use time::OffsetDateTime;
 use tokio::sync::Semaphore;
 use walkdir::WalkDir;
 
@@ -138,6 +141,7 @@ pub struct Go {
     private: Vec<(usize, GlobMatcher)>,
     client: Client,
     permits: Semaphore,
+    published_before: Option<OffsetDateTime>,
 }
 
 impl Go {
@@ -170,6 +174,7 @@ impl Go {
             private: patterns(private),
             client,
             permits: Semaphore::new(16),
+            published_before: None,
         })
     }
 
@@ -189,6 +194,36 @@ impl Go {
             }
             remaining == 0 && glob.is_match(prefix)
         })
+    }
+
+    /// When a version's commit was made, the only time the proxy protocol has.
+    async fn commit_time(
+        &self,
+        module: &str,
+        version: &str,
+    ) -> Result<OffsetDateTime, EcosystemError> {
+        let (Some(path), Some(escaped)) = (escape(module), escape(version)) else {
+            return Err(message("invalid Go module version", version));
+        };
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .map_err(|e| error("acquiring Go module proxy permit", e))?;
+        let text = self
+            .fetch(module, &format!("{path}/@v/{escaped}.info"))
+            .await?;
+        let info: Value = serde_json::from_str(&text)
+            .map_err(|e| error(format!("decoding {module} {version} info"), e))?;
+        info.get("Time")
+            .and_then(Value::as_str)
+            .and_then(publish_time)
+            .ok_or_else(|| {
+                message(
+                    format!("checking the age of {module} {version}"),
+                    "the module proxy gives no time",
+                )
+            })
     }
 
     async fn fetch(&self, module: &str, path: &str) -> Result<String, EcosystemError> {
@@ -271,6 +306,24 @@ impl Go {
                 .trim_end_matches("; ")
                 .to_owned(),
         ))
+    }
+}
+
+/// Mark the highest stable version as latest, preferring ones that aren't `+incompatible`.
+fn mark_latest(releases: &mut [Release]) {
+    let latest = {
+        let compatible = |v: &&Version| v.build.as_str() != "incompatible";
+        let all = || releases.iter().map(|release| &release.version);
+        all()
+            .filter(compatible)
+            .filter(|v| v.pre.is_empty())
+            .max()
+            .or_else(|| all().filter(|v| v.pre.is_empty()).max())
+            .or_else(|| all().max())
+            .cloned()
+    };
+    for release in releases {
+        release.latest = Some(&release.version) == latest.as_ref();
     }
 }
 
@@ -513,6 +566,11 @@ impl Ecosystem for Go {
         "go"
     }
 
+    fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
+        self.published_before = Some(cutoff);
+        true
+    }
+
     fn install_roots(&self, _root: &Path, updates: &[Update]) -> Vec<PathBuf> {
         let mut roots: Vec<_> = updates
             .iter()
@@ -570,6 +628,32 @@ impl Ecosystem for Go {
             next: format!("v{}", release.version),
             diff: classify(&current, &release.version),
         })
+    }
+
+    /// The version list has no times and each one costs a request, so only selected versions are
+    /// looked up, moving down until one is old enough.
+    async fn check(
+        &self,
+        dependency: &Dependency,
+        mode: Mode,
+        pin: bool,
+    ) -> Result<Check, EcosystemError> {
+        let mut releases = self.resolve(dependency).await?;
+        loop {
+            let selected = if pin {
+                self.pin(dependency, &releases, mode)
+            } else {
+                self.update(dependency, &releases, mode)
+            };
+            let (Some(update), Some(cutoff)) = (&selected, self.published_before) else {
+                return Ok(selected.into());
+            };
+            if self.commit_time(&dependency.name, &update.next).await? <= cutoff {
+                return Ok(selected.into());
+            }
+            releases.retain(|release| format!("v{}", release.version) != update.next);
+            mark_latest(&mut releases);
+        }
     }
 
     async fn detect(
@@ -649,24 +733,15 @@ impl Ecosystem for Go {
             let retracted = retractions(&go_mod);
             versions.retain(|(_, v)| !retracted.iter().any(|(low, high)| low <= v && v <= high));
         }
-        let latest = {
-            let compatible = |v: &&Version| v.build.as_str() != "incompatible";
-            let all = || versions.iter().map(|(_, v)| v);
-            all()
-                .filter(compatible)
-                .filter(|v| v.pre.is_empty())
-                .max()
-                .or_else(|| all().filter(|v| v.pre.is_empty()).max())
-                .or_else(|| all().max())
-                .cloned()
-        };
-        Ok(versions
+        let mut releases: Vec<_> = versions
             .into_iter()
             .map(|(_, version)| Release {
-                latest: Some(&version) == latest.as_ref(),
                 version,
+                latest: false,
             })
-            .collect())
+            .collect();
+        mark_latest(&mut releases);
+        Ok(releases)
     }
 
     async fn apply(&self, manifest: &Path, updates: &[Update]) -> Result<(), EcosystemError> {

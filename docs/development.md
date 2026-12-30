@@ -59,7 +59,8 @@ The layout follows [rust-anything](https://github.com/erkamyaman/rust-anything) 
 2. Implement the `Ecosystem` trait: `id`, `detect`, `resolve`, `apply`, and `install_command`.
 3. Override `update` and `pin` if the ecosystem has its own version rules. If it uses tags and digests
    rather than version requirements, override `check` instead of `resolve`, `update`, and `pin`.
-4. Add it to `ecosystems()` in `crates/phaze-cli/src/main.rs`.
-5. Document it in [Ecosystems](ecosystems.md) and the [command reference](reference.md).
+4. If the registry gives publish dates, override `require_published_before` to support `--min-age`.
+5. Add it to `ecosystems()` in `crates/phaze-cli/src/main.rs`.
+6. Document it in [Ecosystems](ecosystems.md) and the [command reference](reference.md).
 
 Keep registry and protocol rules out of `phaze-core`.

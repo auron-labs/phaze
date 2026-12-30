@@ -195,3 +195,41 @@ fn pin_writes_exact_versions() {
         );
     }
 }
+
+#[tokio::test]
+async fn latest_falls_back_when_the_tagged_release_is_too_new() {
+    let server = MockServer::start().await;
+    Mock::given(path("/a"))
+        .and(header("accept", "application/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "dist-tags": {"latest": "2.1.0"},
+            "versions": {"1.0.0": {}, "2.0.0": {}, "2.1.0-rc.1": {}, "2.1.0": {}, "3.0.0": {}},
+            "time": {
+                "created": "2025-01-01T00:00:00.000Z",
+                "1.0.0": "2025-01-01T00:00:00.000Z",
+                "2.0.0": "2026-01-01T00:00:00.000Z",
+                "2.1.0-rc.1": "2026-01-02T00:00:00.000Z",
+                "2.1.0": "2026-03-01T00:00:00.000Z",
+                "3.0.0": "2026-01-03T00:00:00.000Z"
+            }
+        })))
+        .mount(&server)
+        .await;
+    let mut npm = Npm::new(&server.uri()).expect("client");
+    assert!(npm.require_published_before(
+        phaze_core::publish_time("2026-02-01T00:00:00Z").expect("cutoff")
+    ));
+    let dependency = Dependency {
+        name: "a".into(),
+        current: "^1.0.0".into(),
+        kind: DependencyKind::Prod,
+        manifest: "package.json".into(),
+    };
+    let releases = npm.resolve(&dependency).await.expect("dated releases");
+    let next = |mode| {
+        npm.update(&dependency, &releases, mode)
+            .map(|update| update.next)
+    };
+    assert_eq!(next(Mode::Latest).as_deref(), Some("^2.0.0"));
+    assert_eq!(next(Mode::Major).as_deref(), Some("^3.0.0"));
+}
