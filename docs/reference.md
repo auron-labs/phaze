@@ -51,6 +51,7 @@ Some ecosystems treat the default mode or `latest` differently:
 | `--ecosystem <IDS>` | Check only these: `npm`, `cargo`, `composer`, `go`, `python`, `docker`, `actions` |
 | `--include <PATTERNS>` | Check only packages whose name matches |
 | `--exclude <PATTERNS>` | Skip packages whose name matches. Wins over `--include` |
+| `--min-age <DAYS>` | Ignore releases published in the last `DAYS` days. See [`--min-age`](#--min-age) |
 | `--prod` | Check production and optional dependencies |
 | `--dev` | Check development dependencies |
 | `--json` | Print the updates as JSON |
@@ -80,6 +81,28 @@ dependencies and Cargo build dependencies belong to neither group, so either opt
 | Python | Project and optional dependencies, requirements files | Dependency groups, Poetry dev dependencies |
 | Docker Compose | All images | None |
 | GitHub Actions | None | All actions |
+
+### `--min-age`
+
+`--min-age 7` skips releases published in the last 7 days and selects the newest older one the mode
+allows. This gives broken or malicious releases time to be found. Versions you already use never move
+down.
+
+With `latest`, if the version the registry calls latest is too new, phaze selects the highest stable
+version below it.
+
+| Ecosystem | Age is counted from |
+| --- | --- |
+| npm, Cargo, Composer | The publish date in the registry |
+| Python | The upload of the release's first file that isn't yanked |
+| Go | The date of the tagged commit, which can be older than the tag |
+| Docker Compose, GitHub Actions | Not supported |
+
+If phaze finds Docker Compose or GitHub Actions dependencies to check, it stops with exit code 2. Use
+`--ecosystem` to choose the others.
+
+Releases without a date are skipped. If a registry gives no dates at all for a package, phaze stops
+with exit code 2.
 
 ### `--pin`
 

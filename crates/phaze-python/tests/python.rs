@@ -519,3 +519,38 @@ async fn pin_replaces_whole_constraints_and_is_idempotent() {
         ("==1.9", Diff::None)
     );
 }
+
+#[tokio::test]
+async fn ages_a_release_by_its_first_available_file() {
+    let server = MockServer::start().await;
+    Mock::given(path("/pypi/demo-pkg/json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "info": {"version":"2.2"},
+            "releases": {
+                "2.0": [
+                    {"upload_time_iso_8601":"2026-03-01T00:00:00.000000Z"},
+                    {"upload_time_iso_8601":"2026-01-01T00:00:00.123456Z"}
+                ],
+                "2.1": [
+                    {"upload_time_iso_8601":"2026-01-01T00:00:00.000000Z","yanked":true},
+                    {"upload_time_iso_8601":"2026-03-01T00:00:00.000000Z"}
+                ],
+                "2.2": [{"upload_time_iso_8601":"2026-03-01T00:00:00.000000Z"}]
+            }
+        })))
+        .mount(&server)
+        .await;
+    let mut python = Python::new(&server.uri()).expect("client");
+    assert!(python.require_published_before(
+        phaze_core::publish_time("2026-02-01T00:00:00Z").expect("cutoff")
+    ));
+    let deps =
+        parse_manifest(Path::new("requirements.txt"), "demo-pkg==1.0").expect("requirements");
+    let releases = python.resolve(&deps[0]).await.expect("dated releases");
+    for mode in [Mode::Major, Mode::Latest] {
+        let next = python
+            .update(&deps[0], &releases, mode)
+            .map(|update| update.next);
+        assert_eq!(next.as_deref(), Some("==2.0"), "{mode:?}");
+    }
+}

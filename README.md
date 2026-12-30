@@ -95,6 +95,7 @@ breaking changes.
 | Check only some ecosystems | `phaze --ecosystem npm,docker` |
 | Check only some packages | `phaze --include 'react*,@types/*'` |
 | Skip a package | `phaze --exclude typescript` |
+| Ignore releases from the last 7 days | `phaze --min-age 7 --ecosystem npm` |
 | Check only development dependencies | `phaze --dev` |
 | Write exact versions, image digests, and commit SHAs | `phaze --pin -w` |
 | Fail a CI job when something is outdated | `phaze --fail-on-outdated` |
@@ -141,6 +142,7 @@ rest.
 
 - [Command reference](docs/reference.md): every option, exit code, and environment variable
 - [Ecosystems](docs/ecosystems.md): what phaze updates and leaves alone in each one
+- [Run phaze with hk](docs/hk.md): check for outdated dependencies from hk
 - [Development](docs/development.md): build, test, and extend phaze
 
 phaze is available under the [MIT License](LICENSE).

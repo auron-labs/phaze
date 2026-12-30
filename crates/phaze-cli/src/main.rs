@@ -23,6 +23,7 @@ use phaze_go::Go;
 use phaze_npm::Npm;
 use phaze_python::Python;
 use regex::Regex;
+use time::{Duration, OffsetDateTime};
 use usage_rs::{Cli, ValueEnum};
 
 mod ui;
@@ -101,6 +102,9 @@ struct Args {
     /// Exit with code 1 when there are updates, including ones just written.
     #[usage(long)]
     fail_on_outdated: bool,
+    /// Ignore releases published in the last DAYS days. Not for docker or actions.
+    #[usage(long, value_name = "DAYS")]
+    min_age: Option<u16>,
     /// Check only these comma-separated ecosystems.
     #[usage(long, delimiter = ',', value_name = "IDS")]
     ecosystem: Vec<String>,
@@ -171,7 +175,7 @@ async fn execute() -> ExitCode {
 async fn run(args: Args) -> Result<bool> {
     let directory =
         fs::canonicalize(&args.cwd).with_context(|| format!("opening {}", args.cwd.display()))?;
-    let ecosystems = ecosystems(&directory)?;
+    let mut ecosystems = ecosystems(&directory)?;
     for requested in &args.ecosystem {
         anyhow::ensure!(
             ecosystems
@@ -179,6 +183,15 @@ async fn run(args: Args) -> Result<bool> {
                 .any(|ecosystem| ecosystem.id() == requested),
             "unknown ecosystem: {requested}"
         );
+    }
+    let mut undated = Vec::new();
+    if let Some(days) = args.min_age {
+        let cutoff = OffsetDateTime::now_utc() - Duration::days(days.into());
+        for ecosystem in &mut ecosystems {
+            if !ecosystem.require_published_before(cutoff) {
+                undated.push(ecosystem.id());
+            }
+        }
     }
     let include: Vec<_> = args
         .include
@@ -207,27 +220,30 @@ async fn run(args: Args) -> Result<bool> {
     let mut checked = 0;
     let mut found = Vec::new();
     for &ecosystem in &selected {
-        let dependencies = ecosystem.detect(&directory, args.recursive).await?;
-        if !dependencies.is_empty() {
-            progress.found(ecosystem.id());
-            found.push((ecosystem, dependencies));
+        let mut dependencies = ecosystem.detect(&directory, args.recursive).await?;
+        if dependencies.is_empty() {
+            continue;
         }
+        progress.found(ecosystem.id());
+        dependencies.retain(|dep| {
+            (include.is_empty() || include.iter().any(|f| f.matches(&dep.name)))
+                && !exclude.iter().any(|f| f.matches(&dep.name))
+                && ((!args.prod && !args.dev)
+                    || (args.prod
+                        && matches!(dep.kind, DependencyKind::Prod | DependencyKind::Optional))
+                    || (args.dev && dep.kind == DependencyKind::Dev))
+        });
+        anyhow::ensure!(
+            dependencies.is_empty() || !undated.contains(&ecosystem.id()),
+            "--min-age doesn't support {}; choose the others with --ecosystem",
+            ecosystem.id()
+        );
+        found.push((ecosystem, dependencies));
     }
     progress.detection_done();
     let mut results = Vec::new();
     let mut skipped = BTreeSet::new();
     for (ecosystem, dependencies) in found {
-        let dependencies: Vec<_> = dependencies
-            .into_iter()
-            .filter(|dep| {
-                (include.is_empty() || include.iter().any(|f| f.matches(&dep.name)))
-                    && !exclude.iter().any(|f| f.matches(&dep.name))
-                    && ((!args.prod && !args.dev)
-                        || (args.prod
-                            && matches!(dep.kind, DependencyKind::Prod | DependencyKind::Optional))
-                        || (args.dev && dep.kind == DependencyKind::Dev))
-            })
-            .collect();
         checked += dependencies.len();
         progress.checking(ecosystem.id(), dependencies.len());
         let checks: Vec<_> = stream::iter(dependencies)

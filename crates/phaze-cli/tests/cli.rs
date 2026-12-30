@@ -318,3 +318,40 @@ async fn a_failed_write_restores_earlier_manifests() {
         );
     }
 }
+
+#[tokio::test]
+async fn min_age_counts_days_and_rejects_undated_ecosystems() {
+    let released = time::OffsetDateTime::now_utc() - time::Duration::days(5);
+    let server = MockServer::start().await;
+    Mock::given(path("/react"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "dist-tags":{"latest":"1.5.0"},
+            "versions":{"1.0.0":{},"1.5.0":{}},
+            "time":{"1.0.0":"2020-01-01T00:00:00Z","1.5.0":format!("{}T00:00:00Z", released.date())}
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().expect("fixture directory");
+    fs::write(dir.path().join("package.json"), REACT_MANIFEST).expect("npm fixture");
+    let check = |args: &[&str]| {
+        command()
+            .env("npm_config_registry", server.uri())
+            .args(["--fail-on-outdated", "--cwd"])
+            .arg(dir.path())
+            .args(args)
+            .assert()
+    };
+    check(&["--min-age", "3"]).code(1);
+    check(&["--min-age", "8"]).code(0);
+
+    fs::write(
+        dir.path().join("compose.yaml"),
+        "services:\n  web:\n    image: nginx:1.25\n",
+    )
+    .expect("Compose fixture");
+    let output = check(&["--min-age", "8"]).code(2).get_output().clone();
+    let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+    assert!(stderr.contains("docker"), "{stderr}");
+    check(&["--min-age", "8", "--ecosystem", "npm"]).code(0);
+    check(&["--min-age", "8", "--exclude", "nginx"]).code(0);
+}

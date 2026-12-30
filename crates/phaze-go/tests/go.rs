@@ -5,7 +5,7 @@
 
 use std::{fs, path::Path};
 
-use phaze_core::{Dependency, DependencyKind, Ecosystem, Mode, Release};
+use phaze_core::{Check, Dependency, DependencyKind, Ecosystem, Mode, Release};
 use phaze_go::{
     Go, escape, excluded, is_pseudo, parse_manifest, parse_version, retractions, rewrite_manifest,
 };
@@ -329,4 +329,45 @@ async fn excluded_newest_release_still_supplies_retractions() {
     let releases = go.resolve(&dep).await.expect("resolve");
     let versions: Vec<_> = releases.iter().map(|r| r.version.to_string()).collect();
     assert_eq!(versions, ["1.0.0"]);
+}
+
+#[tokio::test]
+async fn moves_down_to_a_version_older_than_the_cutoff() {
+    let server = MockServer::start().await;
+    for (file, body) in [
+        ("list", "v1.0.0\nv1.1.0\nv1.2.0\nv1.3.0\n"),
+        ("v1.3.0.mod", "module example.com/mod\n"),
+        ("v1.3.0.info", r#"{"Time":"2026-03-02T00:00:00Z"}"#),
+        ("v1.2.0.info", r#"{"Time":"2026-03-01T00:00:00Z"}"#),
+        ("v1.1.0.info", r#"{"Time":"2026-01-01T00:00:00Z"}"#),
+    ] {
+        Mock::given(path(format!("/example.com/mod/@v/{file}")))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(&server)
+            .await;
+    }
+    let directory = tempfile::tempdir().expect("directory");
+    let manifest = directory.path().join("go.mod");
+    fs::write(
+        &manifest,
+        "module example.com/app\n\nrequire example.com/mod v1.0.0\n",
+    )
+    .expect("manifest");
+    let mut go = Go::new(&server.uri(), "").expect("client");
+    let mut dep = dependency("v1.0.0");
+    dep.manifest = manifest;
+    assert!(go.require_published_before(
+        phaze_core::publish_time("2026-02-01T00:00:00Z").expect("cutoff")
+    ));
+    for mode in [Mode::Default, Mode::Latest] {
+        let Check::Update(update) = go.check(&dep, mode, false).await.expect("check") else {
+            panic!("no update in {mode:?}");
+        };
+        assert_eq!(update.next, "v1.1.0", "{mode:?}");
+    }
+    dep.current = "v1.1.0".into();
+    assert_eq!(
+        go.check(&dep, Mode::Default, false).await.expect("check"),
+        Check::Current
+    );
 }

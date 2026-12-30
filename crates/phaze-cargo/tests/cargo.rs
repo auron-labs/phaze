@@ -315,3 +315,40 @@ async fn mock_sparse_registry_discovery_write_and_failure() {
         [] as [phaze_core::Release; 0]
     );
 }
+
+#[tokio::test]
+async fn skips_releases_newer_than_the_cutoff() {
+    let server = MockServer::start().await;
+    Mock::given(path("/de/mo/demo"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(
+            "{\"vers\":\"1.1.0\",\"pubtime\":\"2026-01-01T00:00:00Z\"}\n{\"vers\":\"1.2.0\",\"pubtime\":\"2026-03-01T00:00:00Z\"}\n{\"vers\":\"1.3.0\"}\n",
+        ))
+        .mount(&server)
+        .await;
+    Mock::given(path("/un/da/undated"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{\"vers\":\"1.1.0\"}\n"))
+        .mount(&server)
+        .await;
+    let mut cargo = Cargo::new(&server.uri()).expect("client");
+    assert!(cargo.require_published_before(
+        phaze_core::publish_time("2026-02-01T00:00:00Z").expect("cutoff")
+    ));
+    let demo = Dependency {
+        name: "demo".into(),
+        current: "1.0.0".into(),
+        kind: DependencyKind::Prod,
+        manifest: "Cargo.toml".into(),
+    };
+    assert_eq!(
+        cargo.resolve(&demo).await.expect("dated releases"),
+        [Release {
+            version: Version::new(1, 1, 0),
+            latest: true,
+        }]
+    );
+    let undated = Dependency {
+        name: "undated".into(),
+        ..demo
+    };
+    assert!(cargo.resolve(&undated).await.is_err());
+}

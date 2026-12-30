@@ -208,3 +208,36 @@ async fn writing_follows_manifest_symlink_and_preserves_permissions() {
         "{\"require\":{\"a/b\":\"^2\"}}\n"
     );
 }
+
+#[tokio::test]
+async fn skips_releases_newer_than_the_cutoff() {
+    let server = MockServer::start().await;
+    // The minified format omits a time equal to the previous entry's.
+    Mock::given(path("/p2/acme/pkg.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "minified":"composer/2.0", "packages":{"acme/pkg":[
+                {"version":"1.4.0","time":"2026-03-01T00:00:00+00:00"}, {"version":"1.3.0"},
+                {"version":"1.2.0","time":"2026-01-01T00:00:00+00:00"}, {"version":"1.1.0"}
+            ]}
+        })))
+        .mount(&server)
+        .await;
+    let mut composer = Composer::new(&server.uri()).expect("client");
+    assert!(composer.require_published_before(
+        phaze_core::publish_time("2026-02-01T00:00:00Z").expect("cutoff")
+    ));
+    let releases = composer
+        .resolve(&Dependency {
+            name: "acme/pkg".into(),
+            current: "^1.0".into(),
+            kind: DependencyKind::Prod,
+            manifest: "composer.json".into(),
+        })
+        .await
+        .expect("dated releases");
+    let kept: Vec<_> = releases
+        .iter()
+        .map(|release| (release.version.to_string(), release.latest))
+        .collect();
+    assert_eq!(kept, [("1.2.0".into(), true), ("1.1.0".into(), false)]);
+}
