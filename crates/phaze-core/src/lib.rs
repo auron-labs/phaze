@@ -1,11 +1,15 @@
 //! Ecosystem-independent dependency discovery and version selection contracts.
 
+mod cache;
+
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+pub use cache::{Cache, cached};
 
 /// A manifest dependency section.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +257,8 @@ pub trait Ecosystem: Send + Sync {
     fn require_published_before(&mut self, _cutoff: OffsetDateTime) -> bool {
         false
     }
+    /// Reuse registry responses held in `cache` from now on, and store new ones there.
+    fn use_cache(&mut self, _cache: Cache) {}
     /// Roots needing independent lock refreshes; most ecosystems install once at the supplied root.
     fn install_roots(&self, root: &Path, _updates: &[Update]) -> Vec<PathBuf> {
         vec![root.to_owned()]
