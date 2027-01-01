@@ -4,7 +4,7 @@
 )]
 
 use std::fs;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::time::Duration;
 
 use phaze_core::{Cache, Check, Dependency, DependencyKind, Diff, Ecosystem, Mode, Update};
@@ -71,7 +71,8 @@ fn found(dependencies: &[Dependency], directory: &Path) -> Vec<String> {
         .iter()
         .map(|d| {
             let manifest = d.manifest.strip_prefix(directory).expect("inside");
-            format!("{}:{} {}", d.name, d.current, manifest.display())
+            let manifest = manifest.display().to_string().replace(MAIN_SEPARATOR, "/");
+            format!("{}:{} {manifest}", d.name, d.current)
         })
         .collect()
 }

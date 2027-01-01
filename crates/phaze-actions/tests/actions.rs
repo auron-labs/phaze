@@ -5,7 +5,7 @@
 )]
 
 use std::fs;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::time::Duration;
 
 use phaze_actions::Actions;
@@ -108,7 +108,7 @@ async fn detected(root: &Path, recursive: bool) -> Vec<(String, String)> {
         .map(|d| {
             let manifest = d.manifest.strip_prefix(root).expect("relative");
             (
-                manifest.display().to_string(),
+                manifest.display().to_string().replace(MAIN_SEPARATOR, "/"),
                 format!("{}@{}", d.name, d.current),
             )
         })
