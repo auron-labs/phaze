@@ -12,8 +12,8 @@ use std::{
 use async_trait::async_trait;
 use globset::{GlobBuilder, GlobMatcher};
 use phaze_core::{
-    Check, Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, classify,
-    publish_time,
+    Cache, Check, Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update,
+    cached, classify, publish_time,
 };
 use regex::Regex;
 use reqwest::{Client, StatusCode, Url};
@@ -142,6 +142,7 @@ pub struct Go {
     client: Client,
     permits: Semaphore,
     published_before: Option<OffsetDateTime>,
+    cache: Option<Cache>,
 }
 
 impl Go {
@@ -175,6 +176,7 @@ impl Go {
             client,
             permits: Semaphore::new(16),
             published_before: None,
+            cache: None,
         })
     }
 
@@ -210,20 +212,42 @@ impl Go {
             .acquire()
             .await
             .map_err(|e| error("acquiring Go module proxy permit", e))?;
-        let text = self
-            .fetch(module, &format!("{path}/@v/{escaped}.info"))
-            .await?;
-        let info: Value = serde_json::from_str(&text)
-            .map_err(|e| error(format!("decoding {module} {version} info"), e))?;
-        info.get("Time")
-            .and_then(Value::as_str)
-            .and_then(publish_time)
-            .ok_or_else(|| {
-                message(
-                    format!("checking the age of {module} {version}"),
-                    "the module proxy gives no time",
+        self.fetch_cached(module, &format!("{path}/@v/{escaped}.info"), |text| {
+            let info: Value = serde_json::from_str(text)
+                .map_err(|e| error(format!("decoding {module} {version} info"), e))?;
+            info.get("Time")
+                .and_then(Value::as_str)
+                .and_then(publish_time)
+                .ok_or_else(|| {
+                    message(
+                        format!("checking the age of {module} {version}"),
+                        "the module proxy gives no time",
+                    )
+                })
+        })
+        .await
+    }
+
+    /// `fetch` and decode a proxy file, reusing a cached copy.
+    async fn fetch_cached<T>(
+        &self,
+        module: &str,
+        path: &str,
+        decode: impl Fn(&str) -> Result<T, EcosystemError> + Send,
+    ) -> Result<T, EcosystemError> {
+        cached(
+            self.cache.as_ref(),
+            // The whole source list decides where a lookup may go, so all of it is in the key.
+            &format!("go {:?} {path}", self.sources),
+            async { self.fetch(module, path).await.map(String::into_bytes) },
+            |body| {
+                decode(
+                    str::from_utf8(body)
+                        .map_err(|e| error(format!("decoding {module} metadata"), e))?,
                 )
-            })
+            },
+        )
+        .await
     }
 
     async fn fetch(&self, module: &str, path: &str) -> Result<String, EcosystemError> {
@@ -566,6 +590,10 @@ impl Ecosystem for Go {
         "go"
     }
 
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
+    }
+
     fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
         self.published_before = Some(cutoff);
         true
@@ -710,13 +738,16 @@ impl Ecosystem for Go {
             .acquire()
             .await
             .map_err(|e| error("acquiring Go module proxy permit", e))?;
-        let list = self.fetch(module, &format!("{escaped}/@v/list")).await?;
-        let mut versions: Vec<(String, Version)> = list
-            .lines()
-            .map(str::trim)
-            .filter(|raw| !is_pseudo(raw))
-            .filter_map(|raw| Some((raw.to_owned(), parse_version(raw)?)))
-            .collect();
+        let mut versions: Vec<(String, Version)> = self
+            .fetch_cached(module, &format!("{escaped}/@v/list"), |list| {
+                Ok(list
+                    .lines()
+                    .map(str::trim)
+                    .filter(|raw| !is_pseudo(raw))
+                    .filter_map(|raw| Some((raw.to_owned(), parse_version(raw)?)))
+                    .collect())
+            })
+            .await?;
         let highest = versions
             .iter()
             .filter(|(_, v)| v.pre.is_empty())
@@ -727,10 +758,11 @@ impl Ecosystem for Go {
         if let Some(highest) = highest {
             let version = escape(&highest)
                 .ok_or_else(|| message("invalid Go module version", highest.clone()))?;
-            let go_mod = self
-                .fetch(module, &format!("{escaped}/@v/{version}.mod"))
+            let retracted = self
+                .fetch_cached(module, &format!("{escaped}/@v/{version}.mod"), |go_mod| {
+                    Ok(retractions(go_mod))
+                })
                 .await?;
-            let retracted = retractions(&go_mod);
             versions.retain(|(_, v)| !retracted.iter().any(|(low, high)| low <= v && v <= high));
         }
         let mut releases: Vec<_> = versions

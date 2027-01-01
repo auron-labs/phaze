@@ -5,10 +5,11 @@
 )]
 
 use std::fs;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
+use std::time::Duration;
 
 use phaze_actions::Actions;
-use phaze_core::{Check, Dependency, DependencyKind, Diff, Ecosystem, Mode, Update};
+use phaze_core::{Cache, Check, Dependency, DependencyKind, Diff, Ecosystem, Mode, Update};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 const V1: &str = "1111111111111111111111111111111111111111";
@@ -107,7 +108,7 @@ async fn detected(root: &Path, recursive: bool) -> Vec<(String, String)> {
         .map(|d| {
             let manifest = d.manifest.strip_prefix(root).expect("relative");
             (
-                manifest.display().to_string(),
+                manifest.display().to_string().replace(MAIN_SEPARATOR, "/"),
                 format!("{}@{}", d.name, d.current),
             )
         })
@@ -351,4 +352,41 @@ async fn pinning_a_workflow_preserves_formatting_and_is_stable() {
     )
     .replace('\n', "\r\n");
     assert_eq!(fs::read_to_string(manifest).expect("written"), expected);
+}
+
+#[tokio::test]
+async fn refs_are_cached_per_repository_but_refusals_are_not() {
+    let server = MockServer::start().await;
+    Mock::given(path("/acme/tool.git/info/refs"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(advertisement(&[(V1, "refs/tags/v1"), (V2, "refs/tags/v2")])),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path("/acme/private.git/info/refs"))
+        .respond_with(ResponseTemplate::new(404))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().expect("cache");
+    for name in [
+        "acme/tool",
+        "acme/tool/nested",
+        "acme/private",
+        "acme/private",
+    ] {
+        let mut actions = Actions::new(&server.uri()).expect("adapter");
+        actions.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+        let check = actions
+            .check(&dependency(name, "v1"), Mode::Major, false)
+            .await
+            .expect("check");
+        assert_eq!(
+            matches!(check, Check::Skipped(_)),
+            name == "acme/private",
+            "{name}: {check:?}"
+        );
+    }
 }

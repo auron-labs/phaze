@@ -52,6 +52,7 @@ Some ecosystems treat the default mode or `latest` differently:
 | `--include <PATTERNS>` | Check only packages whose name matches |
 | `--exclude <PATTERNS>` | Skip packages whose name matches. Wins over `--include` |
 | `--min-age <DAYS>` | Ignore releases published in the last `DAYS` days. See [`--min-age`](#--min-age) |
+| `--cache-ttl <MINUTES>` | Reuse registry responses for this long. The default is 10. See [`--cache-ttl`](#--cache-ttl) |
 | `--prod` | Check production and optional dependencies |
 | `--dev` | Check development dependencies |
 | `--json` | Print the updates as JSON |
@@ -103,6 +104,29 @@ If phaze finds Docker Compose or GitHub Actions dependencies to check, it stops 
 
 Releases without a date are skipped. If a registry gives no dates at all for a package, phaze stops
 with exit code 2.
+
+### `--cache-ttl`
+
+phaze keeps what registries return (version lists, Git refs, and image digests) on disk, and reuses
+each entry for 10 minutes. `--cache-ttl <MINUTES>` changes how long. `--cache-ttl 0` fetches
+everything again and updates the cache.
+
+The mode and the other options still apply on every run, so `phaze` followed by `phaze major -w` uses
+the same entries. Failed lookups, and private or missing images and actions, aren't cached.
+
+Within that time phaze can miss a release published a few minutes ago, and `--pin` can write a digest
+or commit SHA that has since changed. Use `--cache-ttl 0` when that matters.
+
+The cache is in the first of these that applies:
+
+1. `PHAZE_CACHE_DIR`. Setting it to an empty value turns the cache off
+2. `$XDG_CACHE_HOME/phaze`
+3. `%LOCALAPPDATA%\phaze\cache`, on Windows
+4. `$HOME/.cache/phaze`
+
+Relative paths in the last three are ignored. If none applies, phaze runs without a cache. It deletes
+its entries after a day, or later when `--cache-ttl` is longer than that. You can delete the
+directory at any time.
 
 ### `--pin`
 
@@ -194,6 +218,7 @@ updated.
 | `PHAZE_PYPI_URL` | PyPI server | `https://pypi.org` |
 | `PHAZE_DOCKER_REGISTRY` | Replacement for Docker Hub | `https://registry-1.docker.io` |
 | `PHAZE_GITHUB_URL` | GitHub server | `https://github.com` |
+| `PHAZE_CACHE_DIR` | Where to cache registry responses. Empty turns the cache off. See [`--cache-ttl`](#--cache-ttl) | A per-user cache directory |
 | `PHAZE_SENTRY_DSN`, `SENTRY_DSN` | Where to report errors. The first one set is used | None |
 | `NO_COLOR` | Turns off color when set | Not set |
 

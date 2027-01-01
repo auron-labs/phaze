@@ -10,7 +10,8 @@ use std::{env, fs};
 
 use async_trait::async_trait;
 use phaze_core::{
-    Check, Dependency, DependencyKind, Diff, Ecosystem, EcosystemError, Mode, Update, classify,
+    Cache, Check, Dependency, DependencyKind, Diff, Ecosystem, EcosystemError, Mode, Update,
+    cached, classify,
 };
 use phaze_yaml::{replace_ranges, write_atomic};
 use reqwest::{Client, StatusCode};
@@ -30,12 +31,25 @@ pub(crate) fn error(
     }
 }
 
+/// Why a refs request produced no refs.
+enum Fault {
+    Refused(StatusCode),
+    Failed(EcosystemError),
+}
+
+impl From<EcosystemError> for Fault {
+    fn from(error: EcosystemError) -> Self {
+        Self::Failed(error)
+    }
+}
+
 /// GitHub Actions adapter reading refs over Git's smart HTTP protocol.
 #[derive(Debug)]
 pub struct Actions {
     base: String,
     client: Client,
     permits: Semaphore,
+    cache: Option<Cache>,
 }
 
 impl Actions {
@@ -49,6 +63,7 @@ impl Actions {
                 .build()
                 .map_err(|e| error("creating GitHub HTTP client", e))?,
             permits: Semaphore::new(16),
+            cache: None,
         })
     }
 
@@ -66,28 +81,37 @@ impl Actions {
             .acquire()
             .await
             .map_err(|e| error("acquiring GitHub permit", e))?;
-        let response = self
-            .client
-            .get(format!(
-                "{}/{repo}.git/info/refs?service=git-upload-pack",
-                self.base
-            ))
-            .send()
-            .await
-            .map_err(|e| error(context("fetching"), e))?;
-        let status = response.status();
-        if matches!(status.as_u16(), 401 | 403 | 404) {
-            return Ok(Err(status));
+        let url = format!("{}/{repo}.git/info/refs?service=git-upload-pack", self.base);
+        let refs = cached(
+            self.cache.as_ref(),
+            &format!("actions {url}"),
+            async {
+                let response = self
+                    .client
+                    .get(&url)
+                    .send()
+                    .await
+                    .map_err(|e| error(context("fetching"), e))?;
+                let status = response.status();
+                if matches!(status.as_u16(), 401 | 403 | 404) {
+                    return Err(Fault::Refused(status));
+                }
+                Ok(response
+                    .error_for_status()
+                    .map_err(|e| error(context("fetching"), e))?
+                    .bytes()
+                    .await
+                    .map_err(|e| error(context("reading"), e))?
+                    .into())
+            },
+            |body| parse_refs(body).map_err(|e| error(context("parsing"), e).into()),
+        )
+        .await;
+        match refs {
+            Ok(refs) => Ok(Ok(refs)),
+            Err(Fault::Refused(status)) => Ok(Err(status)),
+            Err(Fault::Failed(error)) => Err(error),
         }
-        let body = response
-            .error_for_status()
-            .map_err(|e| error(context("fetching"), e))?
-            .bytes()
-            .await
-            .map_err(|e| error(context("reading"), e))?;
-        parse_refs(&body)
-            .map(Ok)
-            .map_err(|e| error(context("parsing"), e))
     }
 }
 
@@ -131,6 +155,10 @@ fn walks_into(entry: &DirEntry, recursive: bool) -> bool {
 impl Ecosystem for Actions {
     fn id(&self) -> &'static str {
         "actions"
+    }
+
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
     }
 
     fn install_command(

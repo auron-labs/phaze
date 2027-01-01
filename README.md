@@ -96,6 +96,7 @@ breaking changes.
 | Check only some packages | `phaze --include 'react*,@types/*'` |
 | Skip a package | `phaze --exclude typescript` |
 | Ignore releases from the last 7 days | `phaze --min-age 7 --ecosystem npm` |
+| Check again without reusing [cached](docs/reference.md#--cache-ttl) results | `phaze --cache-ttl 0` |
 | Check only development dependencies | `phaze --dev` |
 | Write exact versions, image digests, and commit SHAs | `phaze --pin -w` |
 | Fail a CI job when something is outdated | `phaze --fail-on-outdated` |

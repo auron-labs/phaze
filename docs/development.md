@@ -60,7 +60,9 @@ The layout follows [rust-anything](https://github.com/erkamyaman/rust-anything) 
 3. Override `update` and `pin` if the ecosystem has its own version rules. If it uses tags and digests
    rather than version requirements, override `check` instead of `resolve`, `update`, and `pin`.
 4. If the registry gives publish dates, override `require_published_before` to support `--min-age`.
-5. Add it to `ecosystems()` in `crates/phaze-cli/src/main.rs`.
-6. Document it in [Ecosystems](ecosystems.md) and the [command reference](reference.md).
+5. Override `use_cache`, and wrap registry requests in `phaze_core::cached`. Key each entry on the
+   ecosystem ID and full URL, and never cache tokens or error responses.
+6. Add it to `ecosystems()` in `crates/phaze-cli/src/main.rs`.
+7. Document it in [Ecosystems](ecosystems.md) and the [command reference](reference.md).
 
 Keep registry and protocol rules out of `phaze-core`.

@@ -3,9 +3,9 @@
     reason = "fixture helpers fail the test by panicking"
 )]
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
-use phaze_core::{Check, Dependency, DependencyKind, Ecosystem, Mode, Release};
+use phaze_core::{Cache, Check, Dependency, DependencyKind, Ecosystem, Mode, Release};
 use phaze_go::{
     Go, escape, excluded, is_pseudo, parse_manifest, parse_version, retractions, rewrite_manifest,
 };
@@ -370,4 +370,58 @@ async fn moves_down_to_a_version_older_than_the_cutoff() {
         go.check(&dep, Mode::Default, false).await.expect("check"),
         Check::Current
     );
+}
+
+#[tokio::test]
+async fn a_repeat_lookup_is_served_from_the_cache() {
+    let missing = MockServer::start().await;
+    let server = MockServer::start().await;
+    for (file, body) in [
+        ("list", "v1.0.0\nv1.1.0\n"),
+        ("v1.1.0.mod", "module example.com/mod\n"),
+        ("v1.1.0.info", r#"{"Time":"2020-01-01T00:00:00Z"}"#),
+    ] {
+        let file = format!("/example.com/mod/@v/{file}");
+        Mock::given(path(file.as_str()))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&missing)
+            .await;
+        Mock::given(path(file.as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let cache = tempfile::tempdir().expect("cache");
+    let directory = tempfile::tempdir().expect("directory");
+    let manifest = directory.path().join("go.mod");
+    fs::write(&manifest, "require example.com/mod v1.0.0\n").expect("manifest");
+    let dependency = Dependency {
+        manifest,
+        ..dependency("v1.0.0")
+    };
+    let proxies = format!("{},{}", missing.uri(), server.uri());
+    let adapter = |proxies: &str| {
+        let mut go = Go::new(proxies, "").expect("client");
+        go.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+        go.require_published_before(time::OffsetDateTime::now_utc());
+        go
+    };
+    for _ in 0..2 {
+        let check = adapter(&proxies)
+            .check(&dependency, Mode::Default, false)
+            .await
+            .expect("check");
+        let Check::Update(update) = check else {
+            panic!("expected an update: {check:?}");
+        };
+        assert_eq!(update.next, "v1.1.0");
+    }
+    // Another source list has its own entries, so turning lookups off is still honored.
+    let error = adapter("off")
+        .resolve(&dependency)
+        .await
+        .expect_err("disabled");
+    assert!(error.to_string().contains("GOPROXY=off"), "{error}");
 }

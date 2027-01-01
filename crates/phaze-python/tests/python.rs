@@ -1,7 +1,8 @@
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
-use phaze_core::{DependencyKind, Diff, Ecosystem, Mode, Update};
+use phaze_core::{Cache, DependencyKind, Diff, Ecosystem, Mode, Update};
 use phaze_python::{Python, parse_manifest, rewrite_manifest};
 use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
@@ -552,5 +553,27 @@ async fn ages_a_release_by_its_first_available_file() {
             .update(&deps[0], &releases, mode)
             .map(|update| update.next);
         assert_eq!(next.as_deref(), Some("==2.0"), "{mode:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_repeat_lookup_is_served_from_the_cache() {
+    let server = MockServer::start().await;
+    Mock::given(path("/pypi/demo/json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"info":{"version":"1.2"},"releases":{"1.2":[{}]}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().expect("cache");
+    let dependencies =
+        parse_manifest(Path::new("requirements.txt"), "demo==1.0\n").expect("manifest");
+    for _ in 0..2 {
+        let mut adapter = Python::new(&server.uri()).expect("adapter");
+        adapter.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+        let releases = adapter.resolve(&dependencies[0]).await.expect("releases");
+        assert_eq!(releases[0].version.minor, 2);
     }
 }

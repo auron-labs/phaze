@@ -6,7 +6,9 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs, io,
+    env,
+    ffi::OsString,
+    fs, io,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -17,7 +19,7 @@ use globset::{Glob, GlobMatcher};
 use phaze_actions::Actions;
 use phaze_cargo::Cargo;
 use phaze_composer::Composer;
-use phaze_core::{Check, DependencyKind, Ecosystem, Mode, Update};
+use phaze_core::{Cache, Check, DependencyKind, Ecosystem, Mode, Update};
 use phaze_docker::Docker;
 use phaze_go::Go;
 use phaze_npm::Npm;
@@ -105,6 +107,9 @@ struct Args {
     /// Ignore releases published in the last DAYS days. Not for docker or actions.
     #[usage(long, value_name = "DAYS")]
     min_age: Option<u16>,
+    /// Reuse registry responses for this many minutes; 0 fetches them again.
+    #[usage(long, default = "10", value_name = "MINUTES")]
+    cache_ttl: u16,
     /// Check only these comma-separated ecosystems.
     #[usage(long, delimiter = ',', value_name = "IDS")]
     ecosystem: Vec<String>,
@@ -183,6 +188,14 @@ async fn run(args: Args) -> Result<bool> {
                 .any(|ecosystem| ecosystem.id() == requested),
             "unknown ecosystem: {requested}"
         );
+    }
+    if let Some(dir) = cache_dir(|name| env::var_os(name)) {
+        let ttl = std::time::Duration::from_mins(args.cache_ttl.into());
+        let cache = Cache::new(dir, ttl);
+        cache.prune();
+        for ecosystem in &mut ecosystems {
+            ecosystem.use_cache(cache.clone());
+        }
     }
     let mut undated = Vec::new();
     if let Some(days) = args.min_age {
@@ -366,6 +379,29 @@ async fn write_updates(results: &[(&dyn Ecosystem, Vec<Update>)]) -> Result<()> 
         }
     }
     Ok(())
+}
+
+/// Where to cache registry responses, or `None` to run without a cache. An empty `PHAZE_CACHE_DIR`
+/// turns the cache off.
+fn cache_dir(var: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if let Some(dir) = var("PHAZE_CACHE_DIR") {
+        return (!dir.is_empty()).then(|| dir.into());
+    }
+    // A relative path would put the cache inside whichever project phaze runs in.
+    let base = |name| {
+        var(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    if let Some(cache) = base("XDG_CACHE_HOME") {
+        return Some(cache.join("phaze"));
+    }
+    if cfg!(windows)
+        && let Some(local) = base("LOCALAPPDATA")
+    {
+        return Some(local.join("phaze").join("cache"));
+    }
+    base("HOME").map(|home| home.join(".cache").join("phaze"))
 }
 
 fn ecosystems(directory: &Path) -> Result<Vec<Box<dyn Ecosystem>>> {

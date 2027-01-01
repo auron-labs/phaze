@@ -5,7 +5,9 @@ use serde_json::{Value, json};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 fn command() -> Command {
-    Command::new(assert_cmd::cargo::cargo_bin!("phaze"))
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!("phaze"));
+    command.env("PHAZE_CACHE_DIR", "");
+    command
 }
 
 #[tokio::test]

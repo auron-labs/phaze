@@ -4,9 +4,10 @@
 )]
 
 use std::fs;
-use std::path::Path;
+use std::path::{MAIN_SEPARATOR, Path};
+use std::time::Duration;
 
-use phaze_core::{Check, Dependency, DependencyKind, Diff, Ecosystem, Mode, Update};
+use phaze_core::{Cache, Check, Dependency, DependencyKind, Diff, Ecosystem, Mode, Update};
 use phaze_docker::Docker;
 use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
@@ -70,7 +71,8 @@ fn found(dependencies: &[Dependency], directory: &Path) -> Vec<String> {
         .iter()
         .map(|d| {
             let manifest = d.manifest.strip_prefix(directory).expect("inside");
-            format!("{}:{} {}", d.name, d.current, manifest.display())
+            let manifest = manifest.display().to_string().replace(MAIN_SEPARATOR, "/");
+            format!("{}:{} {manifest}", d.name, d.current)
         })
         .collect()
 }
@@ -441,4 +443,63 @@ async fn denied_registries_are_skipped_and_server_errors_fail() {
         error.to_string().contains("broken") && error.to_string().contains("503"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn cached_tags_include_every_page_and_digests_are_reused() {
+    let server = MockServer::start().await;
+    let tags = "/v2/library/nginx/tags/list";
+    Mock::given(path(tags))
+        .and(query_param_is_missing("last"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "tags": ["1.25"] }))
+                .insert_header("Link", format!("<{tags}?last=1.25>; rel=\"next\"")),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    // The second page fails once, so the first page must not be kept on its own.
+    Mock::given(path(tags))
+        .and(query_param("last", "1.25"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(path(tags))
+        .and(query_param("last", "1.25"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "tags": ["1.27.3"] })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("HEAD"))
+        .and(path("/v2/library/nginx/manifests/1.27.3"))
+        .respond_with(
+            ResponseTemplate::new(200).insert_header("Docker-Content-Digest", digest('a')),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().expect("cache");
+    let adapter = || {
+        let mut docker = Docker::new(&server.uri()).expect("client");
+        docker.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+        docker
+    };
+    let dependency = dependency("nginx", "1.25");
+    adapter()
+        .check(&dependency, Mode::Default, true)
+        .await
+        .expect_err("failed page");
+    for _ in 0..2 {
+        let check = adapter()
+            .check(&dependency, Mode::Default, true)
+            .await
+            .expect("check");
+        let Check::Update(update) = check else {
+            panic!("expected an update: {check:?}");
+        };
+        assert_eq!(update.next, format!("1.27.3@{}", digest('a')));
+    }
 }
