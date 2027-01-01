@@ -10,8 +10,8 @@ use std::{
 
 use async_trait::async_trait;
 use phaze_core::{
-    Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update, classify,
-    publish_time, published_by,
+    Cache, Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update,
+    cached, classify, publish_time, published_by,
 };
 use reqwest::Client;
 use semver::{Version, VersionReq};
@@ -38,6 +38,7 @@ pub struct Cargo {
     client: Client,
     permits: Semaphore,
     published_before: Option<OffsetDateTime>,
+    cache: Option<Cache>,
 }
 
 impl Cargo {
@@ -64,6 +65,7 @@ impl Cargo {
             client,
             permits: Semaphore::new(16),
             published_before: None,
+            cache: None,
         })
     }
 }
@@ -207,6 +209,42 @@ pub fn rewrite_manifest(text: &str, updates: &[Update]) -> Result<String, Ecosys
     Ok(document.to_string())
 }
 
+/// A release with its publish time, when the index gives one.
+type Dated = (Release, Option<OffsetDateTime>);
+
+/// Read the versions in a sparse index file that aren't yanked, with their publish times.
+fn parse_index(body: &[u8]) -> Result<Vec<Dated>, EcosystemError> {
+    let mut releases = Vec::new();
+    for line in body
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.trim_ascii().is_empty())
+    {
+        let value: Value =
+            serde_json::from_slice(line).map_err(|e| error("decoding sparse metadata", e))?;
+        if value.get("yanked").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if let Some(version) = value
+            .get("vers")
+            .and_then(Value::as_str)
+            .and_then(|version| Version::parse(version).ok())
+        {
+            let published = value
+                .get("pubtime")
+                .and_then(Value::as_str)
+                .and_then(publish_time);
+            releases.push((
+                Release {
+                    version,
+                    latest: false,
+                },
+                published,
+            ));
+        }
+    }
+    Ok(releases)
+}
+
 /// A bare Cargo version is a caret range, so pins need the explicit `=` operator.
 fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) -> Option<Update> {
     let spec = Spec::parse(&dependency.current)?;
@@ -241,6 +279,10 @@ fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) 
 impl Ecosystem for Cargo {
     fn id(&self) -> &'static str {
         "cargo"
+    }
+
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
     }
 
     fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
@@ -361,41 +403,25 @@ impl Ecosystem for Cargo {
             .acquire()
             .await
             .map_err(|e| error("acquiring Cargo registry permit", e))?;
-        let text = self
-            .client
-            .get(format!("{}/{path}", self.index))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| error(format!("fetching {}", dependency.name), e))?
-            .text()
-            .await
-            .map_err(|e| error("reading sparse metadata", e))?;
-        let mut releases = Vec::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let value: Value =
-                serde_json::from_str(line).map_err(|e| error("decoding sparse metadata", e))?;
-            if value.get("yanked").and_then(Value::as_bool) == Some(true) {
-                continue;
-            }
-            if let Some(version) = value
-                .get("vers")
-                .and_then(Value::as_str)
-                .and_then(|version| Version::parse(version).ok())
-            {
-                let published = value
-                    .get("pubtime")
-                    .and_then(Value::as_str)
-                    .and_then(publish_time);
-                releases.push((
-                    Release {
-                        version,
-                        latest: false,
-                    },
-                    published,
-                ));
-            }
-        }
+        let url = format!("{}/{path}", self.index);
+        let releases = cached(
+            self.cache.as_ref(),
+            &format!("cargo {url}"),
+            async {
+                self.client
+                    .get(&url)
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .map_err(|e| error(format!("fetching {}", dependency.name), e))?
+                    .bytes()
+                    .await
+                    .map(Vec::from)
+                    .map_err(|e| error("reading sparse metadata", e))
+            },
+            parse_index,
+        )
+        .await?;
         let mut releases = published_by(&dependency.name, releases, self.published_before)?;
         let latest = releases
             .iter()

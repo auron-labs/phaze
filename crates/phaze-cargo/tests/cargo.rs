@@ -1,7 +1,7 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
 use phaze_cargo::{Cargo, index_path, parse_manifest, rewrite_manifest};
-use phaze_core::{Dependency, DependencyKind, Ecosystem, Mode, Release};
+use phaze_core::{Cache, Dependency, DependencyKind, Ecosystem, Mode, Release};
 use semver::Version;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
@@ -351,4 +351,27 @@ async fn skips_releases_newer_than_the_cutoff() {
         ..demo
     };
     assert!(cargo.resolve(&undated).await.is_err());
+}
+
+#[tokio::test]
+async fn a_repeat_lookup_is_served_from_the_cache() {
+    let server = MockServer::start().await;
+    Mock::given(path("/se/rd/serde"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("{\"vers\":\"1.2.0\"}\n"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().expect("cache");
+    let dependency = Dependency {
+        name: "serde".into(),
+        current: "1".into(),
+        kind: DependencyKind::Prod,
+        manifest: "Cargo.toml".into(),
+    };
+    for _ in 0..2 {
+        let mut cargo = Cargo::new(&server.uri()).expect("client");
+        cargo.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+        let releases = cargo.resolve(&dependency).await.expect("releases");
+        assert_eq!(releases[0].version, Version::new(1, 2, 0));
+    }
 }

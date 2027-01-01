@@ -4,8 +4,8 @@ use std::{env, fs, io::Write, path::Path, time::Duration};
 
 use async_trait::async_trait;
 use phaze_core::{
-    Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update, classify,
-    latest_kept, publish_time, published_by,
+    Cache, Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Spec, Update,
+    cached, classify, latest_kept, publish_time, published_by,
 };
 use reqwest::{Client, Url};
 use semver::Version;
@@ -38,6 +38,7 @@ pub struct Npm {
     client: Client,
     permits: Semaphore,
     published_before: Option<OffsetDateTime>,
+    cache: Option<Cache>,
 }
 
 impl Npm {
@@ -52,6 +53,7 @@ impl Npm {
             client,
             permits: Semaphore::new(16),
             published_before: None,
+            cache: None,
         })
     }
 
@@ -259,6 +261,10 @@ impl Ecosystem for Npm {
         "npm"
     }
 
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
+    }
+
     fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
         self.published_before = Some(cutoff);
         true
@@ -344,17 +350,27 @@ impl Ecosystem for Npm {
         } else {
             "application/vnd.npm.install-v1+json"
         };
-        let metadata: Value = self
-            .client
-            .get(format!("{}/{encoded}", self.registry))
-            .header("Accept", accept)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| error(format!("fetching {name}"), e))?
-            .json()
-            .await
-            .map_err(|e| error(format!("decoding {name}"), e))?;
+        let url = format!("{}/{encoded}", self.registry);
+        let metadata: Value = cached(
+            self.cache.as_ref(),
+            // The two formats differ, so each has its own entry.
+            &format!("npm {accept} {url}"),
+            async {
+                self.client
+                    .get(&url)
+                    .header("Accept", accept)
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .map_err(|e| error(format!("fetching {name}"), e))?
+                    .bytes()
+                    .await
+                    .map(Vec::from)
+                    .map_err(|e| error(format!("decoding {name}"), e))
+            },
+            |body| serde_json::from_slice(body).map_err(|e| error(format!("decoding {name}"), e)),
+        )
+        .await?;
         let releases: Vec<_> = metadata
             .get("versions")
             .and_then(Value::as_object)

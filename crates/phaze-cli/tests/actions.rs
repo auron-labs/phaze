@@ -31,6 +31,7 @@ async fn actions_pin_to_commit_sha_with_major_mode() {
     )
     .expect("workflow");
     Command::new(assert_cmd::cargo::cargo_bin!("phaze"))
+        .env("PHAZE_CACHE_DIR", "")
         .env("PHAZE_GITHUB_URL", server.uri())
         .args(["major", "-w", "--pin", "--ecosystem", "actions", "--cwd"])
         .arg(directory.path())

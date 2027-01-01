@@ -30,6 +30,7 @@ async fn docker_pin_writes_tag_and_digest() {
     .expect("manifest");
     let run = |extra: &[&str]| {
         Command::new(assert_cmd::cargo::cargo_bin!("phaze"))
+            .env("PHAZE_CACHE_DIR", "")
             .env("PHAZE_DOCKER_REGISTRY", server.uri())
             .args(["--ecosystem", "docker", "--pin", "--json", "--cwd"])
             .arg(directory.path())

@@ -38,6 +38,7 @@ async fn checks_and_writes_python_in_a_mixed_project() {
     let command = || {
         let mut command = Command::new(assert_cmd::cargo::cargo_bin!("phaze"));
         command
+            .env("PHAZE_CACHE_DIR", "")
             .env("PHAZE_PYPI_URL", server.uri())
             .env("npm_config_registry", server.uri())
             .args(["major", "--json", "--cwd"])

@@ -10,7 +10,8 @@ use std::{env, fs};
 
 use async_trait::async_trait;
 use phaze_core::{
-    Check, Dependency, DependencyKind, Diff, Ecosystem, EcosystemError, Mode, Update, classify,
+    Cache, Check, Dependency, DependencyKind, Diff, Ecosystem, EcosystemError, Mode, Update,
+    classify,
 };
 use reqwest::Client;
 use tokio::sync::Semaphore;
@@ -45,6 +46,7 @@ pub struct Docker {
     hub: String,
     client: Client,
     permits: Semaphore,
+    cache: Option<Cache>,
 }
 
 impl Docker {
@@ -58,6 +60,7 @@ impl Docker {
                 .build()
                 .map_err(|e| error("creating Docker HTTP client", e))?,
             permits: Semaphore::new(16),
+            cache: None,
         })
     }
 
@@ -110,6 +113,10 @@ impl Ecosystem for Docker {
         "docker"
     }
 
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
+    }
+
     fn install_command(
         &self,
         _root: &Path,
@@ -137,7 +144,12 @@ impl Ecosystem for Docker {
             .acquire()
             .await
             .map_err(|e| error("acquiring Docker registry permit", e))?;
-        let mut registry = Registry::new(&self.client, &self.hub, &dependency.name);
+        let mut registry = Registry::new(
+            &self.client,
+            self.cache.as_ref(),
+            &self.hub,
+            &dependency.name,
+        );
         match plan(&mut registry, dependency, mode, pin).await {
             Ok(update) => Ok(update.into()),
             Err(Fault::Denied(reason)) => Ok(Check::Skipped(reason)),

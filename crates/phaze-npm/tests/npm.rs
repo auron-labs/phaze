@@ -1,6 +1,6 @@
-use std::{fs, path::Path};
+use std::{fs, path::Path, time::Duration};
 
-use phaze_core::{Dependency, DependencyKind, Diff, Ecosystem, Mode, Release, Update};
+use phaze_core::{Cache, Dependency, DependencyKind, Diff, Ecosystem, Mode, Release, Update};
 use phaze_npm::{Npm, parse_manifest, registry_spec, rewrite_manifest, updated_spec};
 use semver::Version;
 use serde_json::json;
@@ -232,4 +232,47 @@ async fn latest_falls_back_when_the_tagged_release_is_too_new() {
     };
     assert_eq!(next(Mode::Latest).as_deref(), Some("^2.0.0"));
     assert_eq!(next(Mode::Major).as_deref(), Some("^3.0.0"));
+}
+
+#[tokio::test]
+async fn cached_metadata_is_kept_apart_by_format() {
+    let server = MockServer::start().await;
+    let versions = json!({"1.0.0":{},"1.5.0":{}});
+    for (accept, body) in [
+        (
+            "application/vnd.npm.install-v1+json",
+            json!({"versions":versions}),
+        ),
+        (
+            "application/json",
+            json!({"versions":versions,"time":{"1.0.0":"2020-01-01T00:00:00Z"}}),
+        ),
+    ] {
+        Mock::given(path("/a"))
+            .and(header("accept", accept))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let cache = tempfile::tempdir().expect("cache");
+    let dependency = Dependency {
+        name: "a".into(),
+        current: "^1.0.0".into(),
+        kind: DependencyKind::Prod,
+        manifest: "package.json".into(),
+    };
+    let cutoff = time::OffsetDateTime::now_utc();
+    // The publish times are only in the full metadata, which the first entry must not stand in for.
+    for (cutoff, expected) in [(None, 2), (Some(cutoff), 1)] {
+        for _ in 0..2 {
+            let mut npm = Npm::new(&server.uri()).expect("client");
+            npm.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+            if let Some(cutoff) = cutoff {
+                npm.require_published_before(cutoff);
+            }
+            let releases = npm.resolve(&dependency).await.expect("releases");
+            assert_eq!(releases.len(), expected);
+        }
+    }
 }

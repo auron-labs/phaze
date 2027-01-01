@@ -1,7 +1,7 @@
 use phaze_composer::Composer;
-use phaze_core::{Dependency, DependencyKind, Ecosystem, Mode};
+use phaze_core::{Cache, Dependency, DependencyKind, Ecosystem, Mode};
 use serde_json::json;
-use std::fs;
+use std::{fs, time::Duration};
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
 
 #[tokio::test]
@@ -240,4 +240,30 @@ async fn skips_releases_newer_than_the_cutoff() {
         .map(|release| (release.version.to_string(), release.latest))
         .collect();
     assert_eq!(kept, [("1.2.0".into(), true), ("1.1.0".into(), false)]);
+}
+
+#[tokio::test]
+async fn a_repeat_lookup_is_served_from_the_cache() {
+    let server = MockServer::start().await;
+    Mock::given(path("/p2/acme/pkg.json"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"packages":{"acme/pkg":[{"version":"1.2.0"}]}})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let cache = tempfile::tempdir().expect("cache");
+    let dependency = Dependency {
+        name: "acme/pkg".into(),
+        current: "^1".into(),
+        kind: DependencyKind::Prod,
+        manifest: "composer.json".into(),
+    };
+    for _ in 0..2 {
+        let mut composer = Composer::new(&server.uri()).expect("client");
+        composer.use_cache(Cache::new(cache.path(), Duration::from_mins(10)));
+        let releases = composer.resolve(&dependency).await.expect("releases");
+        assert_eq!(releases[0].version.to_string(), "1.2.0");
+    }
 }

@@ -3,8 +3,8 @@ use std::{env, fs, io::Write, path::Path, process::Command, time::Duration};
 
 use async_trait::async_trait;
 use phaze_core::{
-    Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, classify,
-    publish_time, published_by,
+    Cache, Dependency, DependencyKind, Ecosystem, EcosystemError, Mode, Release, Update, cached,
+    classify, publish_time, published_by,
 };
 use regex::Regex;
 use reqwest::Client;
@@ -237,6 +237,7 @@ pub struct Composer {
     client: Client,
     permits: Semaphore,
     published_before: Option<OffsetDateTime>,
+    cache: Option<Cache>,
 }
 
 impl Composer {
@@ -250,6 +251,7 @@ impl Composer {
                 .map_err(|e| error("creating HTTP client", e))?,
             permits: Semaphore::new(16),
             published_before: None,
+            cache: None,
         })
     }
 
@@ -332,6 +334,10 @@ impl Ecosystem for Composer {
         "composer"
     }
 
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
+    }
+
     fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
         self.published_before = Some(cutoff);
         true
@@ -410,16 +416,25 @@ impl Ecosystem for Composer {
             .await
             .map_err(|e| error("acquiring registry permit", e))?;
         let name = &dependency.name;
-        let metadata: Value = self
-            .client
-            .get(format!("{}/p2/{name}.json", self.repository))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| error(format!("fetching {name}"), e))?
-            .json()
-            .await
-            .map_err(|e| error(format!("decoding {name}"), e))?;
+        let url = format!("{}/p2/{name}.json", self.repository);
+        let metadata: Value = cached(
+            self.cache.as_ref(),
+            &format!("composer {url}"),
+            async {
+                self.client
+                    .get(&url)
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .map_err(|e| error(format!("fetching {name}"), e))?
+                    .bytes()
+                    .await
+                    .map(Vec::from)
+                    .map_err(|e| error(format!("decoding {name}"), e))
+            },
+            |body| serde_json::from_slice(body).map_err(|e| error(format!("decoding {name}"), e)),
+        )
+        .await?;
         let entries = metadata
             .get("packages")
             .and_then(|v| v.get(name))

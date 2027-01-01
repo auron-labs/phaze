@@ -12,8 +12,8 @@ use std::{env, fs};
 use async_trait::async_trait;
 use pep440_rs::Version;
 use phaze_core::{
-    Dependency, Ecosystem, EcosystemError, Mode, Release, Update, latest_kept, publish_time,
-    published_by,
+    Cache, Dependency, Ecosystem, EcosystemError, Mode, Release, Update, cached, latest_kept,
+    publish_time, published_by,
 };
 use reqwest::Client;
 use serde::Deserialize;
@@ -42,6 +42,7 @@ pub struct Python {
     client: Client,
     permits: Semaphore,
     published_before: Option<OffsetDateTime>,
+    cache: Option<Cache>,
 }
 
 impl Python {
@@ -56,6 +57,7 @@ impl Python {
                 .map_err(|e| error("creating Python HTTP client", e))?,
             permits: Semaphore::new(16),
             published_before: None,
+            cache: None,
         })
     }
 
@@ -96,6 +98,10 @@ fn select(dependency: &Dependency, releases: &[Release], mode: Mode, pin: bool) 
 impl Ecosystem for Python {
     fn id(&self) -> &'static str {
         "python"
+    }
+
+    fn use_cache(&mut self, cache: Cache) {
+        self.cache = Some(cache);
     }
 
     fn require_published_before(&mut self, cutoff: OffsetDateTime) -> bool {
@@ -165,16 +171,28 @@ impl Ecosystem for Python {
             .acquire()
             .await
             .map_err(|e| error("acquiring PyPI registry permit", e))?;
-        let project = self
-            .client
-            .get(format!("{}/pypi/{name}/json", self.registry))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-            .map_err(|e| error(format!("fetching PyPI metadata for {}", dependency.name), e))?
-            .json::<Project>()
-            .await
-            .map_err(|e| error(format!("decoding PyPI metadata for {}", dependency.name), e))?;
+        let url = format!("{}/pypi/{name}/json", self.registry);
+        let decoding = || format!("decoding PyPI metadata for {}", dependency.name);
+        let project = cached(
+            self.cache.as_ref(),
+            &format!("python {url}"),
+            async {
+                self.client
+                    .get(&url)
+                    .send()
+                    .await
+                    .and_then(reqwest::Response::error_for_status)
+                    .map_err(|e| {
+                        error(format!("fetching PyPI metadata for {}", dependency.name), e)
+                    })?
+                    .bytes()
+                    .await
+                    .map(Vec::from)
+                    .map_err(|e| error(decoding(), e))
+            },
+            |body| serde_json::from_slice::<Project>(body).map_err(|e| error(decoding(), e)),
+        )
+        .await?;
         let releases: Vec<_> = project
             .releases
             .into_iter()

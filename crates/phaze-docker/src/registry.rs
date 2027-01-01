@@ -2,7 +2,7 @@
 
 use std::sync::LazyLock;
 
-use phaze_core::EcosystemError;
+use phaze_core::{Cache, EcosystemError, cached};
 use regex::Regex;
 use reqwest::header::{ACCEPT, LINK, WWW_AUTHENTICATE};
 use reqwest::{Client, Method, Response, StatusCode, Url};
@@ -48,6 +48,7 @@ struct Token {
 #[derive(Debug)]
 pub struct Registry<'a> {
     client: &'a Client,
+    cache: Option<&'a Cache>,
     base: String,
     repo: String,
     host: String,
@@ -57,7 +58,7 @@ pub struct Registry<'a> {
 
 impl<'a> Registry<'a> {
     /// Locate the registry of an image name; `hub` is the Docker Hub API base URL.
-    pub fn new(client: &'a Client, hub: &str, image: &'a str) -> Self {
+    pub fn new(client: &'a Client, cache: Option<&'a Cache>, hub: &str, image: &'a str) -> Self {
         let (host, repo) = match image.split_once('/') {
             Some((first, rest)) if first.contains(['.', ':']) || first == "localhost" => {
                 (Some(first), rest)
@@ -85,6 +86,7 @@ impl<'a> Registry<'a> {
         };
         Self {
             client,
+            cache,
             base,
             repo,
             host: host.to_owned(),
@@ -95,6 +97,15 @@ impl<'a> Registry<'a> {
 
     pub async fn tags(&mut self) -> Result<Vec<String>, Fault> {
         let first = format!("{}/v2/{}/tags/list?n=1000", self.base, self.repo);
+        // One entry holds every page, stored only once the last has arrived.
+        let key = format!("docker {first}");
+        if let Some(tags) = self
+            .cache
+            .and_then(|cache| cache.get(&key))
+            .and_then(|stored| serde_json::from_slice(&stored).ok())
+        {
+            return Ok(tags);
+        }
         let mut next = Some(self.url(&first)?);
         let mut tags = Vec::new();
         while let Some(url) = next {
@@ -106,29 +117,50 @@ impl<'a> Registry<'a> {
                 .map_err(|e| error(format!("reading tag list of {}", self.image), e))?;
             tags.extend(page.tags.unwrap_or_default());
         }
+        if let Some(cache) = self.cache
+            && let Ok(body) = serde_json::to_vec(&tags)
+        {
+            cache.put(&key, &body);
+        }
         Ok(tags)
     }
 
     /// The digest of a tag's manifest; multi-arch images yield the index digest.
     pub async fn digest(&mut self, tag: &str) -> Result<String, Fault> {
         let url = self.url(&format!("{}/v2/{}/manifests/{tag}", self.base, self.repo))?;
-        let response = self.send(Method::HEAD, &url, MANIFEST_TYPES).await?;
-        let digest = response
-            .headers()
-            .get("docker-content-digest")
-            .and_then(|value| value.to_str().ok())
-            .filter(|digest| {
-                digest.strip_prefix("sha256:").is_some_and(|hex| {
-                    hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                })
-            })
-            .ok_or_else(|| {
-                error(
-                    format!("reading digest of {}:{tag}", self.image),
-                    std::io::Error::other("missing or invalid Docker-Content-Digest header"),
-                )
-            })?;
-        Ok(digest.to_owned())
+        let image = self.image;
+        cached(
+            self.cache,
+            &format!("docker {url}"),
+            async {
+                let response = self.send(Method::HEAD, &url, MANIFEST_TYPES).await?;
+                Ok(response
+                    .headers()
+                    .get("docker-content-digest")
+                    .map(|value| value.as_bytes().to_vec())
+                    .unwrap_or_default())
+            },
+            |value| {
+                str::from_utf8(value)
+                    .ok()
+                    .filter(|digest| {
+                        digest.strip_prefix("sha256:").is_some_and(|hex| {
+                            hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    })
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        error(
+                            format!("reading digest of {image}:{tag}"),
+                            std::io::Error::other(
+                                "missing or invalid Docker-Content-Digest header",
+                            ),
+                        )
+                        .into()
+                    })
+            },
+        )
+        .await
     }
 
     fn url(&self, url: &str) -> Result<Url, Fault> {
