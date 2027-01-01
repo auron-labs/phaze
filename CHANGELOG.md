@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/auron-labs/phaze/compare/v0.1.0...v0.2.0) (2027-01-01)
+
+
+### Features
+
+* **cli:** add --min-age to skip recent releases ([#12](https://github.com/auron-labs/phaze/issues/12)) ([3624d8f](https://github.com/auron-labs/phaze/commit/3624d8f8e7170e71f1aca2275ea583c922bdcc94))
+
 ## 0.1.0 (2026-12-28)
 
 
