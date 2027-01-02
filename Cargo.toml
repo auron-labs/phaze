@@ -31,7 +31,7 @@ sentry = { version = "0.49", default-features = false, features = ["backtrace", 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
-superlighttui = "0.26"
+superlighttui = "0.27"
 tempfile = "3"
 thiserror = "2"
 time = { version = "0.3", features = ["parsing"] }
